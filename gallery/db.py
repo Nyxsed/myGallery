@@ -156,9 +156,12 @@ def utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def connect(path: Path) -> sqlite3.Connection:
-    """Открывает базу (autocommit), включает WAL и внешние ключи, мигрирует схему."""
-    conn = sqlite3.connect(path, isolation_level=None, timeout=30)
+def connect(path: Path, shared: bool = False) -> sqlite3.Connection:
+    """Открывает базу (autocommit), включает WAL и внешние ключи, мигрирует схему.
+
+    shared — соединение передаётся между потоками; очерёдность обеспечивает вызывающий.
+    """
+    conn = sqlite3.connect(path, isolation_level=None, timeout=30, check_same_thread=not shared)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")

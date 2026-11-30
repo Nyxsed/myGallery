@@ -204,7 +204,14 @@ def parse_query(text: str) -> list[Term]:
 
 
 def search_ids(conn: sqlite3.Connection, tagger: TaggerConfig, terms: list[Term]) -> set[int]:
-    result = set(stages.active(conn)) - restricted_ids(conn)
+    return filter_ids(conn, tagger, terms, set(stages.active(conn)) - restricted_ids(conn))
+
+
+def filter_ids(
+    conn: sqlite3.Connection, tagger: TaggerConfig, terms: list[Term], base: set[int]
+) -> set[int]:
+    """Отбирает из base подходящие под запрос. base уже без исключённых из выдачи."""
+    result = set(base)
     for term in terms:
         matched = _ids_for_names(conn, tagger, term.names)
         result = result - matched if term.negated else result & matched
@@ -214,7 +221,7 @@ def search_ids(conn: sqlite3.Connection, tagger: TaggerConfig, terms: list[Term]
 def find(conn: sqlite3.Connection, tagger: TaggerConfig, text: str) -> SearchResult:
     terms = parse_query(text)
     ids = search_ids(conn, tagger, terms) if terms else set()
-    unknown = [name for term in terms for name in term.names if not _tag_exists(conn, name)]
+    unknown = unknown_names(conn, terms)
     paths = sorted((stages.live_paths(conn, image_id)[0] for image_id in ids), key=str.lower)
     return SearchResult(paths, unknown)
 
@@ -232,6 +239,10 @@ def _ids_for_names(
     return {row[0] for row in rows}
 
 
+def unknown_names(conn: sqlite3.Connection, terms: list[Term]) -> list[str]:
+    return [name for term in terms for name in term.names if not _tag_exists(conn, name)]
+
+
 def _tag_exists(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM tags WHERE name = ? LIMIT 1", (name,)).fetchone() is not None
 
@@ -241,6 +252,13 @@ def top_tags(
 ) -> list[tuple[str, str, int]]:
     """Самые частые эффективные теги доступных картинок: (имя, категория, картинок)."""
     visible = set(stages.active(conn)) - restricted_ids(conn)
+    return tag_counts(conn, tagger, visible)[:count]
+
+
+def tag_counts(
+    conn: sqlite3.Connection, tagger: TaggerConfig, visible: set[int]
+) -> list[tuple[str, str, int]]:
+    """Все эффективные теги картинок из visible, от частых к редким."""
     rows = conn.execute(
         f"SELECT image_id, name, category FROM ({_AUTO}) "
         f"UNION ALL SELECT image_id, name, category FROM ({_MANUAL})",
@@ -253,7 +271,7 @@ def top_tags(
             pairs[row["image_id"], row["name"]] = row["category"]
     counter = Counter((name, category) for (_, name), category in pairs.items())
     ranked = sorted(counter.items(), key=lambda item: (-item[1], item[0]))
-    return [(name, category, total) for (name, category), total in ranked[:count]]
+    return [(name, category, total) for (name, category), total in ranked]
 
 
 def resolve_image(conn: sqlite3.Connection, reference: str) -> list[int]:

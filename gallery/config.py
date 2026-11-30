@@ -90,6 +90,12 @@ class DifficultyConfig:
 
 
 @dataclass(frozen=True)
+class ServerConfig:
+    host: str = "127.0.0.1"  # другой адрес не принимается
+    port: int = 8765
+
+
+@dataclass(frozen=True)
 class Config:
     data_dir: Path
     models_dir: Path
@@ -101,6 +107,7 @@ class Config:
     thumb_quality: int
     tagger: TaggerConfig = TaggerConfig()
     difficulty: DifficultyConfig = field(default_factory=DifficultyConfig)
+    server: ServerConfig = ServerConfig()
 
     @property
     def weights_path(self) -> Path:
@@ -152,6 +159,7 @@ def load_config(path: Path) -> Config:
         thumb_quality=_int_in_range(thumbs, "quality", 80, 1, 100),
         tagger=_load_tagger(raw.get("tagger", {})),
         difficulty=_load_difficulty(raw.get("difficulty", {})),
+        server=_load_server(raw.get("server", {})),
     )
     _prepare_dirs(config)
     return config
@@ -222,6 +230,14 @@ def _score(raw: dict[str, Any], key: str, default: float) -> float:
     if type(value) not in (int, float) or not 0 <= value <= 1:
         raise ConfigError(f"tagger.{key}: нужно число от 0 до 1")
     return float(value)
+
+
+def _load_server(raw: dict[str, Any]) -> ServerConfig:
+    """Сервер не имеет входа по паролю, поэтому доступен только с этого компьютера."""
+    defaults = ServerConfig()
+    if raw.get("host", defaults.host) != defaults.host:
+        raise ConfigError("server.host: поддерживается только 127.0.0.1")
+    return ServerConfig(port=_int_in_range(raw, "port", defaults.port, 1, 65535))
 
 
 def _load_difficulty(raw: dict[str, Any]) -> DifficultyConfig:

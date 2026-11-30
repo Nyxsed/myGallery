@@ -239,10 +239,15 @@ def easiest(
 
 def rate(conn: sqlite3.Connection, image_id: int, value: int) -> None:
     """Ручная оценка пользователя: повторная заменяет прежнюю."""
-    if value not in (1, 2, 3):
-        raise ValueError("оценка: 1, 2 или 3")
     if image_id in query.restricted_ids(conn):
         raise ValueError("эта картинка исключена из выдачи, она не оценивается")
+    store_rating(conn, image_id, value)
+
+
+def store_rating(conn: sqlite3.Connection, image_id: int, value: int) -> None:
+    """Запись без проверки исключения из выдачи: её делает вызывающий."""
+    if value not in (1, 2, 3):
+        raise ValueError("оценка: 1, 2 или 3")
     conn.execute(
         "INSERT OR REPLACE INTO ratings (image_id, value, rated_at) VALUES (?, ?, ?)",
         (image_id, value, utcnow()),

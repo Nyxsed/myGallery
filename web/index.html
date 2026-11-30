@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>anime-gallery</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <strong>anime-gallery</strong>
+    <nav>
+      <button data-mode="gallery" class="active">Галерея</button>
+      <button data-mode="calibrate">Калибровка</button>
+      <button data-mode="practice">Практика</button>
+    </nav>
+    <span id="total" class="muted"></span>
+    <span class="spacer"></span>
+    <label>Плитка <input id="tile-size" type="range" min="100" max="360" step="10"></label>
+    <select id="sort" title="Сортировка">
+      <option value="difficulty">Сложность</option>
+      <option value="lines">Линии</option>
+      <option value="tone">Тон</option>
+      <option value="subject">Сюжет</option>
+      <option value="mtime">Дата файла</option>
+      <option value="added">Дата добавления</option>
+      <option value="name">Имя</option>
+      <option value="size">Размер файла</option>
+      <option value="random">Случайно</option>
+    </select>
+    <button id="order" title="Направление сортировки"></button>
+    <button id="reshuffle" title="Перемешать заново" hidden>Перемешать</button>
+  </header>
+
+  <aside id="filters">
+    <section>
+      <div class="autocomplete">
+        <input id="query" type="text" autocomplete="off" spellcheck="false"
+               placeholder="теги: 1girl -comic a|b">
+      </div>
+      <div id="chips"></div>
+      <div id="unknown" class="warning"></div>
+    </section>
+    <section>
+      <h3>Уровень</h3>
+      <div id="levels" class="levels"></div>
+      <h3>Сложность</h3>
+      <div class="dual" data-range="diff"></div>
+      <details id="axis-ranges">
+        <summary>Линии, тон, сюжет</summary>
+        <h3>Линии</h3>
+        <div class="dual" data-range="lines"></div>
+        <h3>Тон</h3>
+        <div class="dual" data-range="tone"></div>
+        <h3>Сюжет</h3>
+        <div class="dual" data-range="subject"></div>
+      </details>
+    </section>
+    <section id="toggles">
+      <label><input type="checkbox" data-filter="mono"> Монохром</label>
+      <label><input type="checkbox" data-filter="favorite"> Только избранное</label>
+      <label><input type="checkbox" data-filter="hide_drawn"> Скрыть нарисованные</label>
+      <label title="Комиксы и манга: по тегам и эвристике рамок">
+        <input type="checkbox" data-filter="hide_unsuitable"> Скрыть комиксы</label>
+      <label><input type="checkbox" data-filter="show_hidden"> Показывать скрытые</label>
+      <label>Вид
+        <select id="kind">
+          <option value="">любой</option>
+          <option value="drawing">рисунок</option>
+          <option value="photo">фото</option>
+          <option value="pixel_art">пиксель-арт</option>
+        </select>
+      </label>
+      <button id="reset">Сбросить фильтры</button>
+    </section>
+    <section>
+      <h3>Коллекции</h3>
+      <ul id="collections"></ul>
+      <form id="new-collection">
+        <input type="text" placeholder="новая коллекция" maxlength="100">
+        <button>+</button>
+      </form>
+    </section>
+    <section id="stats" class="muted"></section>
+  </aside>
+
+  <main id="scroller">
+    <div id="grid"></div>
+    <div id="empty" class="muted" hidden>Ничего не найдено</div>
+    <div id="band" hidden></div>
+  </main>
+
+  <div id="batch" hidden>
+    <strong id="batch-count"></strong>
+    <div class="autocomplete up">
+      <input id="batch-tag" type="text" autocomplete="off" placeholder="тег">
+    </div>
+    <button data-batch="tag-add">Добавить тег</button>
+    <button data-batch="tag-remove">Убрать тег</button>
+    <select id="batch-collection"></select>
+    <button data-batch="collection-add">В коллекцию</button>
+    <button data-batch="collection-remove">Из коллекции</button>
+    <button data-batch="favorite" data-value="1">★ В избранное</button>
+    <button data-batch="favorite" data-value="0">Убрать ★</button>
+    <button data-batch="drawn" data-value="1">✓ Нарисовано</button>
+    <button data-batch="drawn" data-value="0">Снять ✓</button>
+    <button data-batch="hidden" data-value="1">Скрыть</button>
+    <button data-batch="hidden" data-value="0">Показать</button>
+    <button data-batch="clear">Снять выделение (Esc)</button>
+  </div>
+
+  <div id="viewer" class="overlay" hidden>
+    <div class="stage" id="viewer-stage">
+      <img id="viewer-image" alt="" draggable="false">
+      <button class="nav prev" title="Предыдущая (←)">‹</button>
+      <button class="nav next" title="Следующая (→)">›</button>
+      <span id="viewer-position" class="position"></span>
+    </div>
+    <div id="panel"></div>
+    <button class="close" title="Закрыть (Esc)">×</button>
+  </div>
+
+  <div id="calibrate" class="overlay focus" hidden>
+    <div class="bar">
+      <strong>Калибровка</strong>
+      <span id="calibrate-count"></span>
+      <button id="calibrate-run">Запустить калибровку</button>
+      <span class="spacer"></span>
+      <button class="close-mode">Закрыть (Esc)</button>
+    </div>
+    <div class="stage">
+      <img id="calibrate-image" alt="">
+      <div id="calibrate-report" class="report" hidden></div>
+    </div>
+    <div class="bar center">
+      <button data-rate="1" class="big l1">1 — легко</button>
+      <button data-rate="2" class="big l3">2 — средне</button>
+      <button data-rate="3" class="big l5">3 — сложно</button>
+      <button id="calibrate-back">Назад (←)</button>
+      <button id="calibrate-skip">Пропустить (→)</button>
+    </div>
+  </div>
+
+  <div id="practice" class="overlay focus" hidden>
+    <div class="bar">
+      <strong>Практика</strong>
+      <span>Уровни</span>
+      <div id="practice-levels" class="levels"></div>
+      <label>Таймер
+        <select id="practice-timer">
+          <option value="0">без таймера</option>
+          <option value="60">1 мин</option>
+          <option value="120">2 мин</option>
+          <option value="300">5 мин</option>
+          <option value="600">10 мин</option>
+          <option value="1800">30 мин</option>
+        </select>
+      </label>
+      <span id="practice-clock" class="clock"></span>
+      <span id="practice-info" class="muted"></span>
+      <span class="spacer"></span>
+      <button class="close-mode">Закрыть (Esc)</button>
+    </div>
+    <div class="stage">
+      <img id="practice-image" alt="">
+      <div id="practice-empty" class="muted" hidden>Нет подходящих картинок</div>
+    </div>
+    <div class="bar center">
+      <button data-practice="drawn" class="big">Нарисовал (D)</button>
+      <button data-practice="skip" class="big">Пропустить (→)</button>
+      <button data-practice="hard" class="big l5">Слишком сложно (3)</button>
+    </div>
+  </div>
+
+  <div id="toast" hidden></div>
+</body>
+</html>

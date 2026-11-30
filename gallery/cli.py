@@ -4,7 +4,9 @@ import argparse
 import logging
 import sqlite3
 import sys
+import threading
 import time
+import webbrowser
 from dataclasses import asdict
 from pathlib import Path
 
@@ -136,6 +138,11 @@ def build_parser() -> argparse.ArgumentParser:
     command = commands.add_parser("calibrate", help="подобрать веса по своим оценкам")
     command.add_argument("--dry-run", action="store_true", help="только показать результат")
     command.set_defaults(handler=cmd_calibrate)
+
+    command = commands.add_parser("serve", help="веб-интерфейс на 127.0.0.1")
+    command.add_argument("--port", type=_positive, help="порт вместо указанного в конфиге")
+    command.add_argument("--open", action="store_true", help="открыть в браузере")
+    command.set_defaults(handler=cmd_serve)
 
     command = commands.add_parser("status", help="состояние этапов")
     command.set_defaults(handler=cmd_status)
@@ -305,6 +312,18 @@ def cmd_rate_suggest(conn: sqlite3.Connection, config: Config, args: argparse.Na
 
 def cmd_calibrate(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
     _print_calibration(calibrate(conn, config, args.dry_run), args.dry_run)
+
+
+def cmd_serve(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    from gallery.server import serve  # FastAPI нужен только этой команде
+
+    port = args.port or config.server.port
+    address = f"http://{config.server.host}:{port}"
+    print(f"Веб-интерфейс: {address}  (остановить: Ctrl+C)", flush=True)
+    if args.open:
+        # Браузер открывается с задержкой, когда сервер уже слушает порт.
+        threading.Timer(1.5, webbrowser.open, [address]).start()
+    serve(config, port)
 
 
 def _print_calibration(result: CalibrationResult, dry_run: bool) -> None:

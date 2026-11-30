@@ -18,6 +18,11 @@ character_threshold = 0.85
 providers = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
 batch_size = 8
 
+# Веб-интерфейс (gallery serve).
+[server]
+host = "127.0.0.1" # только этот компьютер, другой адрес не принимается
+port = 8765
+
 # Оценка сложности (gallery difficulty). Раздел можно удалить: это значения по умолчанию.
 [difficulty]
 level_thresholds = [20, 40, 60, 80] # границы уровней 1–5 по баллу 0–100

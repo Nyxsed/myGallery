@@ -43,10 +43,16 @@ E:\projects\Python\anime_gallery\
     difficulty.py            # формула сложности: чистые функции
     difficulty_stage.py      # признаки из базы, пересчёт, выборки, ручные оценки
     calibrate.py             # ридж-регрессия по оценкам, подбор картинок для оценки
-    # следующие этапы: embeddings.py  export.py  server.py
+    server.py                # FastAPI: API, превью, оригиналы по image_id, статика
+    library.py               # состояние сервера: соединение, снимок, частоты тегов, кеш списков
+    catalog.py               # снимок выдачи: фильтры, сортировки, похожие по pHash
+    card.py                  # карточка картинки
+    userdata.py              # запись ручных тегов, блокировок, флагов, коллекций
+    jobs.py                  # калибровка в фоновом потоке
+    # следующие этапы: embeddings.py  export.py
   tools\metric_extremes.py   # HTML для проверки метрик глазами
   tools\difficulty_ladder.py # HTML с примерами каждого уровня сложности
-  web\                       # фронтенд (vanilla JS + CSS, без сборщиков)
+  web\                       # index.html, app.js, style.css (без сборщиков)
   tests\
   docs\ARCHITECTURE.md  docs\DECISIONS.md  docs\USAGE.md
   prompts\                   # задачи этапов 01–07
@@ -128,6 +134,16 @@ port = 8765
 5. `images`, у которых все `files` пропали, скрываются в UI. Окончательно удаляет их только `gallery purge --older-than 30d`: чистит строки и превью, но не трогает ручные данные без флага `--include-manual`.
 
 `gallery update` = scan → thumbs → metrics → tag → difficulty (→ embed, если включено). Каждый этап берёт только картинки без актуальной `stage_runs`.
+
+## Веб-сервер
+
+- Слушает только `127.0.0.1`. Запрос с другим `Host` отклоняется; запросы на изменение требуют заголовка `X-Gallery: 1`, поэтому чужая страница в браузере их не отправит. CORS не разрешён.
+- Файлы отдаются по `image_id`, путь берётся из первого непропавшего файла. Пути от клиента не принимаются. Если файла нет на диске, отдаётся картинка-заглушка.
+- Всё, что показывает сервер, берётся из снимка выдачи (`catalog.py`): картинки с доступным файлом минус `query.restricted_ids`. Для остальных API отвечает 404, в том числе на запись.
+- Все записи идут через одно соединение: `PRAGMA data_version` на нём меняется только от чужих коммитов (CLI), тогда снимок строится заново. После правки тегов снимок тоже строится заново.
+- Фильтрация, сортировка и страницы (по 200, `cursor` — смещение) — на сервере. Оценки без значения всегда в конце.
+
+API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/tags?prefix=`; `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`.
 
 ## Соглашения по реализации
 

@@ -1,0 +1,518 @@
+"""Веб-сервер: JSON API, превью, оригиналы и статика из web/.
+
+Слушает только 127.0.0.1. Файлы отдаются по image_id: пути от клиента не принимаются.
+Всё, что не входит в выдачу (см. gallery/query.py), для API не существует.
+"""
+
+import logging
+import os
+import subprocess
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from gallery import card, catalog, query, stages, userdata
+from gallery.calibrate import suggest
+from gallery.config import Config
+from gallery.db import connect
+from gallery.difficulty_stage import ratings, store_rating
+from gallery.jobs import CalibrationJob
+from gallery.library import Library, NotVisible
+from gallery.thumbs import thumb_path
+
+log = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+PAGE_SIZE = 200
+MAX_BATCH = 100_000
+WRITE_HEADER = "x-gallery"  # чужая страница не может его добавить без разрешения CORS
+MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
+PLACEHOLDER = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320">
+<rect width="320" height="320" fill="#24262b"/>
+<text x="160" y="168" fill="#8b909a" font-family="sans-serif" font-size="22"
+ text-anchor="middle">файл не найден</text></svg>"""
+
+Ids = Annotated[list[int], Field(min_length=1, max_length=MAX_BATCH)]
+
+
+class TagBody(BaseModel):
+    name: str
+
+
+class RatingBody(BaseModel):
+    value: Literal[1, 2, 3] | None
+
+
+class FlagsBody(BaseModel):
+    favorite: bool | None = None
+    hidden: bool | None = None
+    drawn: bool | None = None
+    note: str | None = None
+
+
+class BatchTagsBody(BaseModel):
+    ids: Ids
+    add: list[str] = []
+    remove: list[str] = []
+
+
+class BatchCollectionBody(BaseModel):
+    ids: Ids
+    collection_id: int
+    action: Literal["add", "remove"] = "add"
+
+
+class BatchFlagsBody(BaseModel):
+    ids: Ids
+    favorite: bool | None = None
+    hidden: bool | None = None
+    drawn: bool | None = None
+
+
+class NameBody(BaseModel):
+    name: str
+
+
+def create_app(config: Config, warm_up: bool = False) -> FastAPI:
+    library = Library(config)
+    job = CalibrationJob(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if warm_up:  # снимок и частоты тегов считаются заранее, не задерживая запуск
+            threading.Thread(target=_warm_up, args=(library,), daemon=True).start()
+        yield
+        library.close()
+
+    app = FastAPI(title="anime-gallery", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.library, app.state.job = library, job
+    _add_protection(app)
+    _add_errors(app)
+    _add_image_routes(app, library)
+    _add_edit_routes(app, library)
+    _add_collection_routes(app, library)
+    _add_calibration_routes(app, library, job)
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    return app
+
+
+def _warm_up(library: Library) -> None:
+    try:
+        library.tag_counts()
+    except Exception:  # не мешает работе: запросы посчитают всё сами
+        log.exception("подготовка данных")
+
+
+def _add_protection(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        if request.method not in ("GET", "HEAD") and request.headers.get(WRITE_HEADER) != "1":
+            return JSONResponse({"detail": "запрос не из интерфейса"}, status_code=403)
+        response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        if "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    # Защита от DNS rebinding: чужое имя, указывающее на 127.0.0.1, не принимается.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+def _add_errors(app: FastAPI) -> None:
+    def handler(status: int, text: str | None = None):
+        async def handle(request: Request, error: Exception) -> JSONResponse:
+            return JSONResponse({"detail": text or str(error)}, status_code=status)
+
+        return handle
+
+    app.add_exception_handler(NotVisible, handler(404, "картинка не найдена"))
+    app.add_exception_handler(userdata.NameTaken, handler(409))
+    app.add_exception_handler(userdata.InvalidInput, handler(400))
+
+
+def parse_filters(
+    q: str = "",
+    folder: str = "",
+    levels: str = "",
+    level_min: int | None = None,
+    level_max: int | None = None,
+    diff_min: float | None = None,
+    diff_max: float | None = None,
+    lines_min: float | None = None,
+    lines_max: float | None = None,
+    tone_min: float | None = None,
+    tone_max: float | None = None,
+    subject_min: float | None = None,
+    subject_max: float | None = None,
+    kind: Literal["", "drawing", "photo", "pixel_art"] = "",
+    mono: bool = False,
+    favorite: bool = False,
+    hide_drawn: bool = False,
+    show_hidden: bool = False,
+    hide_unsuitable: bool = False,
+    collection: int | None = None,
+) -> catalog.Filters:
+    bounds = {
+        "difficulty": (diff_min, diff_max),
+        "lines": (lines_min, lines_max),
+        "tone": (tone_min, tone_max),
+        "subject": (subject_min, subject_max),
+    }
+    return catalog.Filters(
+        q=q,
+        folder=folder,
+        levels=_levels(levels, level_min, level_max),
+        ranges=tuple(
+            (name, 0.0 if low is None else low, 100.0 if high is None else high)
+            for name, (low, high) in bounds.items()
+            if low is not None or high is not None
+        ),
+        kind=kind,
+        mono=mono,
+        favorite=favorite,
+        hide_drawn=hide_drawn,
+        show_hidden=show_hidden,
+        hide_unsuitable=hide_unsuitable,
+        collection=collection,
+    )
+
+
+def _levels(text: str, low: int | None, high: int | None) -> frozenset[int]:
+    """Список «1,2» и границы level_min / level_max; вместе — пересечение."""
+    try:
+        listed = {int(part) for part in text.split(",") if part}
+    except ValueError as error:
+        raise HTTPException(422, "levels: числа через запятую") from error
+    if low is None and high is None:
+        return frozenset(listed)
+    between = set(range(low or 1, (high or 5) + 1))
+    result = listed & between if listed else between
+    return frozenset(result or {0})  # пустое пересечение не должно значить «все»
+
+
+FiltersParam = Annotated[catalog.Filters, Depends(parse_filters)]
+
+
+def _brief(item: catalog.Item, flags: catalog.Flags) -> dict:
+    return {
+        "id": item.id,
+        "thumb": f"/thumbs/{item.id}?v={item.sha256[:12]}",
+        "w": item.width,
+        "h": item.height,
+        "difficulty": item.scores.get("difficulty"),
+        "level": item.level,
+        "flags": {"favorite": flags.favorite, "hidden": flags.hidden, "drawn": flags.drawn},
+    }
+
+
+def _briefs(library: Library, items: list[catalog.Item]) -> list[dict]:
+    with library.lock:
+        flags = catalog.load_flags(library.conn)
+    return [_brief(item, flags.get(item.id, catalog.Flags())) for item in items]
+
+
+def _placeholder() -> Response:
+    return Response(
+        PLACEHOLDER,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "no-store", "X-Gallery-Missing": "1"},
+    )
+
+
+def _add_image_routes(app: FastAPI, library: Library) -> None:
+    @app.get("/api/images")
+    def images(
+        filters: FiltersParam,
+        sort: Literal[catalog.SORTS] = "added",
+        order: Literal["asc", "desc"] = "asc",
+        seed: int = 0,
+        cursor: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=PAGE_SIZE)] = PAGE_SIZE,
+    ) -> dict:
+        found = library.listing(filters, sort, order == "desc", seed)
+        end = cursor + limit
+        terms = query.parse_query(filters.q)
+        with library.lock:
+            unknown = query.unknown_names(library.conn, terms)
+        return {
+            "items": _briefs(library, found[cursor:end]),
+            "total": len(found),
+            "next_cursor": end if end < len(found) else None,
+            "unknown": unknown,
+        }
+
+    @app.get("/api/image-ids")
+    def image_ids(
+        filters: FiltersParam,
+        sort: Literal[catalog.SORTS] = "added",
+        order: Literal["asc", "desc"] = "asc",
+        seed: int = 0,
+        start: Annotated[int, Query(ge=0)] = 0,
+        end: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
+        """id по позициям в выдаче [start, end): выделение диапазоном и рамкой."""
+        found = library.listing(filters, sort, order == "desc", seed)
+        return {"ids": [item.id for item in found[start : min(end, start + MAX_BATCH)]]}
+
+    @app.get("/api/images/{image_id}")
+    def image(image_id: int) -> dict:
+        with library.lock:
+            return card.build_card(library.conn, library.config, library.item(image_id))
+
+    @app.get("/api/images/{image_id}/similar")
+    def similar(image_id: int, count: Annotated[int, Query(ge=1, le=100)] = 24) -> dict:
+        library.item(image_id)
+        found = catalog.similar(library.snapshot(), image_id, count)
+        briefs = _briefs(library, [item for item, _ in found])
+        return {
+            "items": [
+                {**brief, "distance": distance}
+                for brief, (_, distance) in zip(briefs, found, strict=True)
+            ]
+        }
+
+    @app.get("/api/images/{image_id}/file")
+    def original(image_id: int) -> Response:
+        library.item(image_id)
+        with library.lock:
+            paths = stages.live_paths(library.conn, image_id)
+        path = next((p for p in paths if os.path.isfile(p)), None)
+        if path is None:
+            return _placeholder()
+        media = MEDIA_TYPES.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
+        return FileResponse(path, media_type=media)
+
+    @app.get("/thumbs/{image_id}")
+    def thumb(image_id: int) -> Response:
+        path = thumb_path(library.config.thumbs_dir, library.item(image_id).sha256)
+        if not path.is_file():
+            return _placeholder()
+        return FileResponse(
+            path, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"}
+        )
+
+    @app.get("/api/tags")
+    def tags(prefix: str = "", limit: Annotated[int, Query(ge=1, le=100)] = 20) -> dict:
+        return {"tags": _suggest_tags(library, prefix, limit)}
+
+    @app.get("/api/stats")
+    def stats() -> dict:
+        return _stats(library)
+
+    @app.post("/api/open/{image_id}")
+    def open_in_explorer(image_id: int) -> dict:
+        library.item(image_id)
+        with library.lock:
+            paths = stages.live_paths(library.conn, image_id)
+        path = next((p for p in paths if os.path.isfile(p)), None)
+        if path is None:
+            raise HTTPException(404, "файл не найден на диске")
+        reveal(path)
+        return {"ok": True}
+
+
+def reveal(path: str) -> None:
+    """Проводник с выделенным файлом. Кавычка в имени файла Windows невозможна."""
+    windows_path = path.replace("/", "\\")
+    subprocess.Popen(f'explorer.exe /select,"{windows_path}"')
+
+
+def _suggest_tags(library: Library, prefix: str, limit: int) -> list[dict]:
+    """Сначала теги, начинающиеся с prefix, затем с таким началом слова; внутри — частые."""
+    needle = "_".join(prefix.lower().split())
+    with library.lock:
+        counts = list(library.tag_counts().items())
+    found = []
+    for (name, category), count in counts:
+        if name.startswith(needle):
+            found.append((0, -count, name, category))
+        elif f"_{needle}" in name or f"({needle}" in name:
+            found.append((1, -count, name, category))
+    return [
+        {"name": name, "display": query.display_name(name), "category": category, "count": -negated}
+        for _, negated, name, category in sorted(found)[:limit]
+    ]
+
+
+def _stats(library: Library) -> dict:
+    with library.lock:
+        items = library.snapshot().items
+        flags = [f for i, f in catalog.load_flags(library.conn).items() if i in items]
+        rated = sum(1 for i in ratings(library.conn) if i in items)
+    levels = {level: 0 for level in range(1, 6)}
+    for item in items.values():
+        if item.level:
+            levels[item.level] += 1
+    return {
+        "images": len(items),
+        "scored": sum(levels.values()),
+        "levels": levels,
+        "rated": rated,
+        "min_ratings": library.config.difficulty.min_ratings,
+        "favorite": sum(f.favorite for f in flags),
+        "hidden": sum(f.hidden for f in flags),
+        "drawn": sum(f.drawn for f in flags),
+    }
+
+
+def _add_edit_routes(app: FastAPI, library: Library) -> None:
+    tagger = library.config.tagger
+
+    def edit_one(image_id: int, change) -> dict:
+        library.item(image_id)
+        library.edit_tags([image_id], change)
+        # Ручной тег мог исключить картинку из выдачи: тогда карточки больше нет.
+        with library.lock:
+            if image_id not in library.snapshot().items:
+                return {"removed": True}
+            return card.build_card(library.conn, library.config, library.item(image_id))
+
+    @app.post("/api/images/{image_id}/tags")
+    def add_tag(image_id: int, body: TagBody) -> dict:
+        return edit_one(image_id, lambda conn, i: userdata.add_tag(conn, i, body.name))
+
+    @app.delete("/api/images/{image_id}/tags")
+    def remove_tag(image_id: int, name: str) -> dict:
+        return edit_one(image_id, lambda conn, i: userdata.remove_tag(conn, tagger, i, name))
+
+    @app.delete("/api/images/{image_id}/blocks")
+    def unblock_tag(image_id: int, name: str) -> dict:
+        return edit_one(image_id, lambda conn, i: userdata.unblock_tag(conn, i, name))
+
+    @app.put("/api/images/{image_id}/rating")
+    def set_rating(image_id: int, body: RatingBody) -> dict:
+        with library.writing() as conn:
+            library.item(image_id)
+            if body.value is None:
+                userdata.clear_rating(conn, image_id)
+            else:
+                store_rating(conn, image_id, body.value)
+            total = sum(1 for i in ratings(conn) if i in library.snapshot().items)
+        return {"rating": body.value, "total": total}
+
+    @app.put("/api/images/{image_id}/flags")
+    def set_flags(image_id: int, body: FlagsBody) -> dict:
+        with library.writing() as conn:
+            library.item(image_id)
+            userdata.set_flags(conn, image_id, body.model_dump(exclude_none=True))
+        with library.lock:
+            return card.flags_dict(catalog.load_flags(library.conn).get(image_id, catalog.Flags()))
+
+    @app.post("/api/batch/tags")
+    def batch_tags(body: BatchTagsBody) -> dict:
+        added = [userdata.normalize_tag(name) for name in body.add]
+
+        def change(conn, image_id: int) -> None:
+            for name in body.remove:
+                userdata.remove_tag(conn, tagger, image_id, name)
+            for name in added:
+                userdata.add_tag(conn, image_id, name)
+
+        ids = library.visible(body.ids)
+        library.edit_tags(ids, change)
+        return {"changed": len(ids), "removed": len(ids) - len(library.visible(ids))}
+
+    @app.post("/api/batch/flags")
+    def batch_flags(body: BatchFlagsBody) -> dict:
+        changes = body.model_dump(exclude_none=True, exclude={"ids"})
+        with library.writing() as conn:
+            ids = library.visible(body.ids)
+            for image_id in ids:
+                userdata.set_flags(conn, image_id, changes)
+        return {"changed": len(ids)}
+
+    @app.post("/api/batch/collection")
+    def batch_collection(body: BatchCollectionBody) -> dict:
+        with library.writing() as conn:
+            _require_collection(conn, body.collection_id)
+            ids = library.visible(body.ids)
+            if body.action == "add":
+                userdata.add_to_collection(conn, body.collection_id, ids)
+            else:
+                userdata.remove_from_collection(conn, body.collection_id, ids)
+        return {"changed": len(ids)}
+
+
+def _require_collection(conn, collection: int) -> None:
+    if not userdata.has_collection(conn, collection):
+        raise HTTPException(404, "коллекция не найдена")
+
+
+def _add_collection_routes(app: FastAPI, library: Library) -> None:
+    @app.get("/api/collections")
+    def collections() -> dict:
+        with library.lock:
+            visible = set(library.snapshot().items)
+            return {"collections": userdata.list_collections(library.conn, visible)}
+
+    @app.post("/api/collections", status_code=201)
+    def create(body: NameBody) -> dict:
+        with library.writing() as conn:
+            return {"id": userdata.create_collection(conn, body.name)}
+
+    @app.patch("/api/collections/{collection}")
+    def rename(collection: int, body: NameBody) -> dict:
+        with library.writing() as conn:
+            _require_collection(conn, collection)
+            userdata.rename_collection(conn, collection, body.name)
+        return {"ok": True}
+
+    @app.delete("/api/collections/{collection}")
+    def delete(collection: int) -> dict:
+        with library.writing() as conn:
+            _require_collection(conn, collection)
+            userdata.delete_collection(conn, collection)
+        return {"ok": True}
+
+
+def _add_calibration_routes(app: FastAPI, library: Library, job: CalibrationJob) -> None:
+    @app.get("/api/rate-suggest")
+    def rate_suggest(count: Annotated[int, Query(ge=1, le=100)] = 20) -> dict:
+        # Подбор долгий и только читает: своё соединение не задерживает остальные запросы.
+        conn = connect(library.config.db_path)
+        try:
+            rows = suggest(conn, count)
+        finally:
+            conn.close()
+        return {"ids": library.visible([row.image_id for row in rows])}
+
+    @app.post("/api/calibrate", status_code=202)
+    def start() -> dict:
+        if not job.start():
+            raise HTTPException(409, "калибровка уже идёт")
+        return job.status()
+
+    @app.get("/api/calibrate")
+    def status() -> dict:
+        return job.status()
+
+
+def serve(config: Config, port: int) -> None:
+    import uvicorn
+
+    app = create_app(config, warm_up=True)
+    uvicorn.run(app, host=config.server.host, port=port, log_level="warning")
