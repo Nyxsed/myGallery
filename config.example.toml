@@ -1,0 +1,11 @@
+# Скопируй в config.toml и поправь пути.
+data_dir = "E:/projects/Python/anime_gallery/data"
+models_dir = "D:/AI/anime-gallery-models"
+roots = ["F:/img"]
+extensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"]
+exclude_globs = ["**/.thumbnails/**", "**/@eaDir/**"]
+workers = 8 # потоки сканирования и процессы для CPU-этапов
+
+[thumbs]
+size = 320
+quality = 80

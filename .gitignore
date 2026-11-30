@@ -1,0 +1,18 @@
+# локальный конфиг и данные
+config.toml
+/data/
+
+# модели
+*.onnx
+/models/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# локальные настройки инструментов
+.claude/settings.local.json
+.idea/
