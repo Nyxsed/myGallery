@@ -7,10 +7,21 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"]
+DEFAULT_PROVIDERS = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
 
 
 class ConfigError(Exception):
     """Ошибка в конфиге с понятным пользователю текстом."""
+
+
+@dataclass(frozen=True)
+class TaggerConfig:
+    model: str = "wd-eva02-large-v3"
+    store_min_score: float = 0.05  # всё, что выше, пишется в базу
+    default_threshold: float = 0.35  # порог показа общих тегов
+    character_threshold: float = 0.85
+    providers: tuple[str, ...] = tuple(DEFAULT_PROVIDERS)
+    batch_size: int = 8
 
 
 @dataclass(frozen=True)
@@ -23,6 +34,7 @@ class Config:
     workers: int
     thumb_size: int
     thumb_quality: int
+    tagger: TaggerConfig = TaggerConfig()
 
     @property
     def db_path(self) -> Path:
@@ -68,6 +80,7 @@ def load_config(path: Path) -> Config:
         workers=_int_in_range(raw, "workers", 8, 1, 61),
         thumb_size=_int_in_range(thumbs, "size", 320, 32, 2048),
         thumb_quality=_int_in_range(thumbs, "quality", 80, 1, 100),
+        tagger=_load_tagger(raw.get("tagger", {})),
     )
     _prepare_dirs(config)
     return config
@@ -113,6 +126,31 @@ def _int_in_range(raw: dict[str, Any], key: str, default: int, low: int, high: i
     if type(value) is not int or not low <= value <= high:
         raise ConfigError(f"{key}: нужно целое число от {low} до {high}")
     return value
+
+
+def _load_tagger(raw: dict[str, Any]) -> TaggerConfig:
+    defaults = TaggerConfig()
+    model = raw.get("model", defaults.model)
+    if not isinstance(model, str) or not model:
+        raise ConfigError("tagger.model: нужно имя модели")
+    config = TaggerConfig(
+        model=model,
+        store_min_score=_score(raw, "store_min_score", defaults.store_min_score),
+        default_threshold=_score(raw, "default_threshold", defaults.default_threshold),
+        character_threshold=_score(raw, "character_threshold", defaults.character_threshold),
+        providers=tuple(_str_list(raw, "providers", DEFAULT_PROVIDERS)),
+        batch_size=_int_in_range(raw, "batch_size", defaults.batch_size, 1, 256),
+    )
+    if config.store_min_score > min(config.default_threshold, config.character_threshold):
+        raise ConfigError("tagger.store_min_score: не может быть выше порогов показа")
+    return config
+
+
+def _score(raw: dict[str, Any], key: str, default: float) -> float:
+    value = raw.get(key, default)
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ConfigError(f"tagger.{key}: нужно число от 0 до 1")
+    return float(value)
 
 
 def _check_no_nested(roots: tuple[str, ...]) -> None:

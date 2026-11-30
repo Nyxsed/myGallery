@@ -9,3 +9,11 @@ workers = 8 # потоки сканирования и процессы для C
 [thumbs]
 size = 320
 quality = 80
+
+[tagger]
+model = "wd-eva02-large-v3" # альтернатива: "wd-swinv2-v3" (быстрее и легче)
+store_min_score = 0.05 # в базу пишется всё, что выше
+default_threshold = 0.35 # порог показа общих тегов
+character_threshold = 0.85
+providers = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
+batch_size = 8

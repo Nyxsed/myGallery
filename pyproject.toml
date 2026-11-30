@@ -10,6 +10,17 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
+# Нужен ровно один из вариантов: пакеты onnxruntime нельзя ставить вместе.
+[project.optional-dependencies]
+gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.27", "huggingface-hub>=1.0"]
+dml = ["onnxruntime-directml>=1.24", "huggingface-hub>=1.0"]
+cpu = ["onnxruntime>=1.24", "huggingface-hub>=1.0"]
+
+[tool.uv]
+# Версии без колёс под Windows не подбираются (так бывает у пакетов nvidia-*).
+required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+conflicts = [[{ extra = "gpu" }, { extra = "dml" }, { extra = "cpu" }]]
+
 [project.scripts]
 gallery = "gallery.cli:main"
 

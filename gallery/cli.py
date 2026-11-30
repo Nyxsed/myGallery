@@ -8,19 +8,20 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from gallery import stages
+from gallery import query, stages, tagger
 from gallery.config import Config, ConfigError, load_config
 from gallery.db import connect
 from gallery.dupes import find_dupes
 from gallery.metrics_stage import Distribution, describe, run_metrics
 from gallery.purge import Candidate, apply_purge, parse_age, plan_purge
 from gallery.scan import scan
+from gallery.tag_stage import drop_model, plan_drop_model, run_tag
 from gallery.thumbs import run_thumbs
 
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_protect_query(sys.argv[1:] if argv is None else argv))
     try:
         config = load_config(Path(args.config))
         _setup_logging(config)
@@ -36,6 +37,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Прервано. Уже обработанное сохранено.", file=sys.stderr)
         return 130
     return 0
+
+
+def _protect_query(argv: list[str]) -> list[str]:
+    """Запрос find вида «-comic» argparse принял бы за опцию: добавляем пробел впереди."""
+    if "find" not in argv:
+        return argv
+    start = argv.index("find") + 1
+    options = ("-h", "--help", "--limit")
+    return argv[:start] + [
+        " " + a if a.startswith("-") and a.split("=")[0] not in options else a for a in argv[start:]
+    ]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +73,39 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--retry-errors", action="store_true", help="повторить с ошибками")
     mode.add_argument("--describe", action="store_true", help="только распределения метрик")
     command.set_defaults(handler=cmd_metrics)
+
+    command = commands.add_parser("tag", help="проставить теги локальной моделью")
+    command.add_argument("--limit", type=_positive, help="не больше N картинок")
+    command.add_argument("--model", help="модель вместо указанной в конфиге")
+    mode = command.add_mutually_exclusive_group()
+    mode.add_argument("--force", action="store_true", help="переразметить и уже готовые")
+    mode.add_argument("--retry-errors", action="store_true", help="повторить с ошибками")
+    mode.add_argument("--drop-model", metavar="NAME", help="удалить автотеги модели")
+    command.add_argument("--yes", action="store_true", help="выполнить --drop-model")
+    command.set_defaults(handler=cmd_tag)
+
+    command = commands.add_parser("models", help="модели тегирования")
+    actions = command.add_subparsers(dest="action", required=True)
+    action = actions.add_parser("download", help="скачать модель в models_dir")
+    action.add_argument("--model", help="модель вместо указанной в конфиге")
+    action.set_defaults(handler=cmd_models_download)
+    action = actions.add_parser("list", help="известные модели")
+    action.set_defaults(handler=cmd_models_list)
+
+    command = commands.add_parser("tags", help="посмотреть теги")
+    actions = command.add_subparsers(dest="action", required=True)
+    action = actions.add_parser("top", help="самые частые теги")
+    action.add_argument("--n", type=_positive, default=100, help="сколько тегов")
+    action.set_defaults(handler=cmd_tags_top)
+    action = actions.add_parser("show", help="теги одной картинки")
+    action.add_argument("image", help="путь к файлу или начало sha256")
+    action.add_argument("--all", action="store_true", help="и теги ниже порогов")
+    action.set_defaults(handler=cmd_tags_show)
+
+    command = commands.add_parser("find", help="поиск по тегам: «a b -c d|e»")
+    command.add_argument("query", help="пробел — И, -тег — НЕ, a|b — ИЛИ")
+    command.add_argument("--limit", type=_positive, help="показать не больше N путей")
+    command.set_defaults(handler=cmd_find)
 
     command = commands.add_parser("status", help="состояние этапов")
     command.set_defaults(handler=cmd_status)
@@ -105,6 +150,92 @@ def cmd_metrics(conn: sqlite3.Connection, config: Config, args: argparse.Namespa
         print(f"Скорость: {summary.computed / elapsed:.1f} картинок/с")
 
 
+def cmd_tag(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    if args.drop_model:
+        _drop_model(conn, args.drop_model, args.yes)
+        return
+    started = time.perf_counter()
+    summary = run_tag(
+        conn, config, args.model, args.limit, args.force, args.retry_errors, progress=True
+    )
+    _print_summary("tag", asdict(summary), started)
+    if summary.tagged and summary.seconds:
+        speed = summary.tagged / summary.seconds
+        left = len(list(stages.pending(conn, "tag", _tag_version(config, args.model))))
+        print(f"Скорость: {speed:.1f} картинок/с (без загрузки модели)")
+        print(f"Осталось: {left}, примерно {left / speed / 60:.0f} мин")
+    if summary.provider == "CPUExecutionProvider":
+        print("Внимание: работает только CPU. Проверь установку GPU-пакета (docs/USAGE.md).")
+
+
+def _drop_model(conn: sqlite3.Connection, model: str, confirmed: bool) -> None:
+    plan = plan_drop_model(conn, model)
+    print(
+        f"Модель {plan.model}: автотегов {plan.tags} у {plan.images} картинок, "
+        f"отметок этапа {plan.runs}"
+    )
+    if not confirmed:
+        print("Это только план. Чтобы удалить, добавь --yes. Ручные теги не затрагиваются.")
+        return
+    drop_model(conn, model)
+    print("Удалено.")
+
+
+def cmd_models_download(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    name = args.model or config.tagger.model
+    print(f"Скачиваю {name} в {config.models_dir.as_posix()}")
+    print(f"Готово: {tagger.download(config.models_dir, name).as_posix()}")
+
+
+def cmd_models_list(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    for name, spec in tagger.MODELS.items():
+        state = "скачана" if tagger.is_downloaded(config.models_dir, name) else "нет"
+        mark = " (в конфиге)" if name == config.tagger.model else ""
+        print(f"{name:<22}{state:<10}{spec.repo}{mark}")
+
+
+def cmd_tags_top(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    rows = query.top_tags(conn, config.tagger, args.n)
+    if not rows:
+        print("Тегов пока нет: запусти gallery tag.")
+    for name, category, count in rows:
+        print(f"{count:>7}  {category:<10}{query.display_name(name)}")
+
+
+def cmd_tags_show(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    ids = query.resolve_image(conn, args.image)
+    if len(ids) != 1:
+        print("Картинка не найдена." if not ids else "Под это начало sha256 подходят несколько.")
+        return
+    if ids[0] in query.restricted_ids(conn):
+        print("Эта картинка исключена из выдачи (см. docs/USAGE.md).")
+        return
+    print(", ".join(stages.live_paths(conn, ids[0])) or "(файлов нет на месте)")
+    tags = query.effective_tags(conn, config.tagger, ids[0])
+    if not tags:
+        print(f"Тегов выше порогов нет (модель {config.tagger.model}).")
+    for tag in tags:
+        score = "ручной" if tag.score is None else f"{tag.score:.2f}"
+        print(f"{score:>7}  {tag.category:<10}{query.display_name(tag.name)}")
+    if args.all:
+        print("\nВсё, что записала модель:")
+        for name, category, value in query.stored_tags(conn, config.tagger.model, ids[0]):
+            print(f"{value:>7.2f}  {category:<10}{query.display_name(name)}")
+
+
+def cmd_find(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    result = query.find(conn, config.tagger, args.query)
+    if result.unknown:
+        print(f"Нет таких тегов: {', '.join(result.unknown)}", file=sys.stderr)
+    for path in result.paths[: args.limit]:
+        print(path)
+    print(f"Найдено: {len(result.paths)}", file=sys.stderr)
+
+
+def _tag_version(config: Config, model: str | None = None) -> str:
+    return stages.version_of("tag", model or config.tagger.model)
+
+
 def _print_distributions(rows: list[Distribution]) -> None:
     if not rows:
         print("Метрик пока нет: запусти gallery metrics.")
@@ -124,9 +255,9 @@ def cmd_status(conn: sqlite3.Connection, config: Config, args: argparse.Namespac
         "SELECT COUNT(*), COALESCE(SUM(missing_since IS NOT NULL), 0) FROM files"
     ).fetchone()
     print(f"Картинок: {images} (битых: {broken}); путей: {files} (пропавших: {missing})")
-    print(f"{'этап':<12}{'версия':<10}{'готово':>8}{'ожидает':>9}{'ошибки':>8}")
-    for s in stages.status(conn):
-        print(f"{s.name:<12}{s.version:<10}{s.done:>8}{s.pending:>9}{s.errors:>8}")
+    print(f"{'этап':<12}{'версия':<22}{'готово':>8}{'ожидает':>9}{'ошибки':>8}")
+    for s in stages.status(conn, {"tag": _tag_version(config)}):
+        print(f"{s.name:<12}{s.version:<22}{s.done:>8}{s.pending:>9}{s.errors:>8}")
 
 
 def cmd_dupes(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:

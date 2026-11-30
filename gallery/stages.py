@@ -14,6 +14,7 @@ from gallery.walk import join_path
 STAGES: dict[str, str] = {
     "thumbs": "1",
     "metrics": "1",
+    "tag": "1",  # полная версия включает имя модели, см. version_of
 }
 
 # Условие «картинка доступна для обработки»; таблица images под алиасом i.
@@ -32,14 +33,19 @@ class StageStatus:
     errors: int
 
 
-def pending(conn: sqlite3.Connection, stage: str) -> Iterator[int]:
+def version_of(stage: str, variant: str | None = None) -> str:
+    """Версия этапа; variant — например, имя модели: её смена даёт новую версию."""
+    return f"{STAGES[stage]}:{variant}" if variant else STAGES[stage]
+
+
+def pending(conn: sqlite3.Connection, stage: str, version: str | None = None) -> Iterator[int]:
     """Картинки ok с доступным файлом и без stage_runs текущей версии."""
     rows = conn.execute(
         f"""SELECT i.id FROM images i WHERE {ACTIVE}
             AND NOT EXISTS (SELECT 1 FROM stage_runs s
                 WHERE s.image_id = i.id AND s.stage = ? AND s.version = ?)
             ORDER BY i.id""",
-        (stage, STAGES[stage]),
+        (stage, version or STAGES[stage]),
     ).fetchall()
     return (row[0] for row in rows)
 
@@ -60,49 +66,77 @@ def live_paths(conn: sqlite3.Connection, image_id: int) -> tuple[str, ...]:
     return tuple(join_path(row["root"], row["rel_path"]) for row in rows)
 
 
-def mark_done(conn: sqlite3.Connection, image_id: int, stage: str) -> None:
-    _record(conn, image_id, stage, None)
+def mark_done(
+    conn: sqlite3.Connection, image_id: int, stage: str, version: str | None = None
+) -> None:
+    _record(conn, image_id, stage, None, version)
 
 
-def mark_error(conn: sqlite3.Connection, image_id: int, stage: str, message: str) -> None:
-    _record(conn, image_id, stage, message)
+def mark_error(
+    conn: sqlite3.Connection,
+    image_id: int,
+    stage: str,
+    message: str,
+    version: str | None = None,
+) -> None:
+    _record(conn, image_id, stage, message, version)
 
 
-def reset_errors(conn: sqlite3.Connection, stage: str) -> int:
+def reset_errors(conn: sqlite3.Connection, stage: str, version: str | None = None) -> int:
     """Возвращает картинки с ошибкой этапа в очередь."""
     cursor = conn.execute(
         "DELETE FROM stage_runs WHERE stage = ? AND version = ? AND error IS NOT NULL",
-        (stage, STAGES[stage]),
+        (stage, version or STAGES[stage]),
     )
     return cursor.rowcount
 
 
-def reset(conn: sqlite3.Connection, stage: str, image_ids: list[int]) -> None:
-    """Снимает отметки этапа (всех версий): картинки считаются необработанными."""
+def reset(
+    conn: sqlite3.Connection, stage: str, image_ids: list[int], version: str | None = None
+) -> None:
+    """Снимает отметки этапа: картинки считаются необработанными.
+
+    Без version удаляются отметки всех версий, с version — только этой.
+    """
+    sql = "DELETE FROM stage_runs WHERE image_id = ? AND stage = ?"
+    extra: tuple[str, ...] = ()
+    if version:
+        sql, extra = sql + " AND version = ?", (version,)
     with transaction(conn):
-        conn.executemany(
-            "DELETE FROM stage_runs WHERE image_id = ? AND stage = ?",
-            [(image_id, stage) for image_id in image_ids],
-        )
+        conn.executemany(sql, [(image_id, stage, *extra) for image_id in image_ids])
 
 
-def status(conn: sqlite3.Connection) -> list[StageStatus]:
+def done_count(conn: sqlite3.Connection, stage: str, version: str) -> int:
+    """Доступные картинки, успешно обработанные этой версией этапа."""
+    return _counts(conn, stage, version)[0]
+
+
+def status(conn: sqlite3.Connection, versions: dict[str, str] | None = None) -> list[StageStatus]:
+    """versions заменяет версии этапов, зависящих от настроек (модель тегов)."""
     result = []
-    for stage, version in STAGES.items():
-        done, errors = conn.execute(
-            f"""SELECT COALESCE(SUM(s.error IS NULL), 0), COALESCE(SUM(s.error IS NOT NULL), 0)
-                FROM stage_runs s JOIN images i ON i.id = s.image_id
-                WHERE s.stage = ? AND s.version = ? AND {ACTIVE}""",
-            (stage, version),
-        ).fetchone()
-        waiting = sum(1 for _ in pending(conn, stage))
+    for stage in STAGES:
+        version = (versions or {}).get(stage, STAGES[stage])
+        done, errors = _counts(conn, stage, version)
+        waiting = sum(1 for _ in pending(conn, stage, version))
         result.append(StageStatus(stage, version, done, waiting, errors))
     return result
 
 
-def _record(conn: sqlite3.Connection, image_id: int, stage: str, error: str | None) -> None:
+def _counts(conn: sqlite3.Connection, stage: str, version: str) -> tuple[int, int]:
+    done, errors = conn.execute(
+        f"""SELECT COALESCE(SUM(s.error IS NULL), 0), COALESCE(SUM(s.error IS NOT NULL), 0)
+            FROM stage_runs s JOIN images i ON i.id = s.image_id
+            WHERE s.stage = ? AND s.version = ? AND {ACTIVE}""",
+        (stage, version),
+    ).fetchone()
+    return done, errors
+
+
+def _record(
+    conn: sqlite3.Connection, image_id: int, stage: str, error: str | None, version: str | None
+) -> None:
     conn.execute(
         """INSERT OR REPLACE INTO stage_runs (image_id, stage, version, done_at, error)
            VALUES (?, ?, ?, ?, ?)""",
-        (image_id, stage, STAGES[stage], utcnow(), error),
+        (image_id, stage, version or STAGES[stage], utcnow(), error),
     )

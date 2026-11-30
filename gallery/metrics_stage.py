@@ -141,7 +141,7 @@ def _values_by_name(conn: sqlite3.Connection) -> dict[str, list[float]]:
 
 
 def _count_done(conn: sqlite3.Connection) -> int:
-    return next(s.done for s in stages.status(conn) if s.name == STAGE)
+    return stages.done_count(conn, STAGE, stages.STAGES[STAGE])
 
 
 def _task_for(conn: sqlite3.Connection, image_id: int) -> Task:
