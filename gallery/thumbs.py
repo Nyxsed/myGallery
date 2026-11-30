@@ -3,8 +3,6 @@
 import logging
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -17,7 +15,7 @@ from gallery.config import Config, require_roots
 from gallery.db import transaction
 from gallery.images import describe_error, load_rgb
 from gallery.phash import phash
-from gallery.walk import join_path
+from gallery.pool import run_pool
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +98,7 @@ def run_thumbs(
     if not ids:
         return summary
     tasks = [_task_for(conn, config, image_id) for image_id in ids]
-    results = _execute(tasks, config.workers)
+    results = run_pool(make_thumb, tasks, config.workers)
     bar = tqdm(results, total=len(tasks), desc=STAGE, unit="шт", disable=not progress)
     batch: list[Result] = []
     try:
@@ -116,39 +114,13 @@ def run_thumbs(
 
 def _task_for(conn: sqlite3.Connection, config: Config, image_id: int) -> Task:
     sha = conn.execute("SELECT sha256 FROM images WHERE id = ?", (image_id,)).fetchone()[0]
-    rows = conn.execute(
-        """SELECT root, rel_path FROM files
-           WHERE image_id = ? AND missing_since IS NULL ORDER BY id""",
-        (image_id,),
-    )
-    paths = tuple(join_path(row["root"], row["rel_path"]) for row in rows)
     return Task(
         image_id,
-        paths,
+        stages.live_paths(conn, image_id),
         thumb_path(config.thumbs_dir, sha),
         config.thumb_size,
         config.thumb_quality,
     )
-
-
-def _execute(tasks: Iterable[Task], workers: int) -> Iterator[Result]:
-    """Пул процессов с ограниченной очередью: Ctrl+C не ждёт все 20 тысяч задач."""
-    if workers == 1:
-        yield from map(make_thumb, tasks)
-        return
-    iterator = iter(tasks)
-    pool = ProcessPoolExecutor(max_workers=workers)
-    try:
-        running: set[Future[Result]] = {
-            pool.submit(make_thumb, task) for task in islice(iterator, workers * 4)
-        }
-        while running:
-            done, running = wait(running, return_when=FIRST_COMPLETED)
-            running |= {pool.submit(make_thumb, task) for task in islice(iterator, len(done))}
-            for future in done:
-                yield future.result()
-    finally:
-        pool.shutdown(cancel_futures=True)
 
 
 def _store(conn: sqlite3.Connection, batch: list[Result], summary: ThumbsSummary) -> None:

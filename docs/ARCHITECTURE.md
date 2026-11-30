@@ -33,9 +33,13 @@ E:\projects\Python\anime_gallery\
     cli.py                   # точка входа: `gallery <команда>`
     config.py  db.py  walk.py  scan.py  images.py  thumbs.py
     phash.py  dupes.py  purge.py
+    metrics.py               # чистые функции метрик
+    metrics_stage.py         # этап metrics: расчёт, запись, --describe
+    pool.py                  # пул процессов для CPU-этапов
     stages.py                # реестр этапов и их версий
-    # следующие этапы: metrics.py  tagger.py  difficulty.py
+    # следующие этапы: tagger.py  difficulty.py
     # embeddings.py  export.py  server.py
+  tools\metric_extremes.py   # HTML для проверки метрик глазами
   web\                       # фронтенд (vanilla JS + CSS, без сборщиков)
   tests\
   docs\ARCHITECTURE.md  docs\DECISIONS.md  docs\USAGE.md
@@ -48,6 +52,7 @@ E:\projects\Python\anime_gallery\
 gallery.sqlite
 thumbs\ab\abcdef....webp     # превью по хешу содержимого, 2 уровня
 logs\
+reports\                     # отчёты, например metric_extremes.html
 backups\                     # копии БД (этап 07)
 difficulty_weights.json      # веса после калибровки (этап 04)
 ```
@@ -116,7 +121,7 @@ port = 8765
 
 ## Соглашения по реализации
 
-- Чтение картинок: Pillow (+ pillow-avif-plugin при необходимости). Для метрик — OpenCV (`opencv-python-headless`) и numpy.
+- Чтение картинок: Pillow (+ pillow-avif-plugin при необходимости). Для метрик — OpenCV (`opencv-contrib-python-headless`, из contrib нужен `ximgproc.thinning`) и numpy.
 - GIF и анимированный WebP: берётся первый кадр, ставится `images.is_animated`.
 - Тяжёлые CPU-этапы — `ProcessPoolExecutor` с `workers` из конфига.
 - Логи пишутся в `data_dir/logs`, в консоль выводится кратко.

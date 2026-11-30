@@ -5,6 +5,7 @@ description = "Локальный каталог картинок: сканир�
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.0",
+    "opencv-contrib-python-headless>=4.10",
     "pillow>=11.3",
     "tqdm>=4.66",
 ]

@@ -31,6 +31,22 @@ def noisy(size=(400, 300), seed=1) -> Image.Image:
     return Image.fromarray(pixels)
 
 
+def gradient(size=(400, 300)) -> Image.Image:
+    """Плавный серый градиент: аналог мягкой растушёвки."""
+    row = np.linspace(0, 255, size[0]).astype(np.uint8)
+    return Image.fromarray(np.tile(row, (size[1], 1))).convert("RGB")
+
+
+def comic_page(size=(600, 800)) -> Image.Image:
+    """«Манга-страница»: шесть прямоугольных рамок."""
+    image = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(image)
+    for top in (30, 290, 550):
+        for left in (30, 315):
+            draw.rectangle((left, top, left + 255, top + 220), outline="black", width=4)
+    return image
+
+
 def transparent(size=(200, 200)) -> Image.Image:
     """Прозрачный фон (под ним чёрный цвет) и красный квадрат в центре."""
     image = Image.new("RGBA", size, (0, 0, 0, 0))

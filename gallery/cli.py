@@ -12,6 +12,7 @@ from gallery import stages
 from gallery.config import Config, ConfigError, load_config
 from gallery.db import connect
 from gallery.dupes import find_dupes
+from gallery.metrics_stage import Distribution, describe, run_metrics
 from gallery.purge import Candidate, apply_purge, parse_age, plan_purge
 from gallery.scan import scan
 from gallery.thumbs import run_thumbs
@@ -53,6 +54,14 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--retry-errors", action="store_true", help="повторить с ошибками")
     command.set_defaults(handler=cmd_thumbs)
 
+    command = commands.add_parser("metrics", help="посчитать пиксельные метрики")
+    command.add_argument("--limit", type=_positive, help="не больше N картинок")
+    mode = command.add_mutually_exclusive_group()
+    mode.add_argument("--force", action="store_true", help="пересчитать и уже готовые")
+    mode.add_argument("--retry-errors", action="store_true", help="повторить с ошибками")
+    mode.add_argument("--describe", action="store_true", help="только распределения метрик")
+    command.set_defaults(handler=cmd_metrics)
+
     command = commands.add_parser("status", help="состояние этапов")
     command.set_defaults(handler=cmd_status)
 
@@ -82,6 +91,29 @@ def cmd_thumbs(conn: sqlite3.Connection, config: Config, args: argparse.Namespac
     started = time.perf_counter()
     summary = run_thumbs(conn, config, args.limit, args.retry_errors, progress=True)
     _print_summary("thumbs", asdict(summary), started)
+
+
+def cmd_metrics(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    if args.describe:
+        _print_distributions(describe(conn))
+        return
+    started = time.perf_counter()
+    summary = run_metrics(conn, config, args.limit, args.force, args.retry_errors, progress=True)
+    _print_summary("metrics", asdict(summary), started)
+    elapsed = time.perf_counter() - started
+    if summary.computed:
+        print(f"Скорость: {summary.computed / elapsed:.1f} картинок/с")
+
+
+def _print_distributions(rows: list[Distribution]) -> None:
+    if not rows:
+        print("Метрик пока нет: запусти gallery metrics.")
+        return
+    columns = ("min", "p10", "median", "p90", "max", "mean")
+    print(f"{'метрика':<22}{'кол-во':>8}" + "".join(f"{c:>11}" for c in columns))
+    for row in rows:
+        values = (row.minimum, row.p10, row.median, row.p90, row.maximum, row.mean)
+        print(f"{row.name:<22}{row.count:>8}" + "".join(f"{v:>11.4g}" for v in values))
 
 
 def cmd_status(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
