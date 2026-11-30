@@ -93,7 +93,7 @@ port = 8765
 - `auto_tags` — `(image_id, tag_id, model, score)`.
 - `manual_tags` — `(image_id, tag_id, added_at)`, плюс `manual_tag_blocks` для автотегов, которые пользователь явно удалил (чтобы они не возвращались).
 - `metrics` — `(image_id, name, value)` или широкая таблица; сырые пиксельные метрики.
-- `difficulty` — `image_id`, `score` (0–100), `level` (1–5), `version`, `components` (JSON с вкладом каждой метрики).
+- `difficulty` — `image_id`, `score` (0–100), `level` (1–5), `version`, `components` (JSON с вкладом каждой метрики). На этапе 04 новой миграцией добавляются отдельные оценки «Линии», «Тон» и «Сюжет», чтобы по ним можно было сортировать и фильтровать.
 - `ratings` — ручные оценки сложности для калибровки: `image_id`, `value` (1 = легко, 2 = средне, 3 = сложно), `rated_at`.
 - `collections`, `collection_items` — пользовательские группы.
 - `image_flags` — `favorite`, `hidden`, `drawn` (уже нарисовал), заметка.
