@@ -17,3 +17,65 @@ default_threshold = 0.35 # порог показа общих тегов
 character_threshold = 0.85
 providers = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
 batch_size = 8
+
+# Оценка сложности (gallery difficulty). Раздел можно удалить: это значения по умолчанию.
+[difficulty]
+level_thresholds = [20, 40, 60, 80] # границы уровней 1–5 по баллу 0–100
+min_ratings = 60 # столько оценок нужно для gallery calibrate
+
+[difficulty.axis_weights] # вклад трёх оценок в общий балл
+"lines" = 0.4
+"tone" = 0.3
+"subject" = 0.3
+
+[difficulty.pixel_weights.lines]
+"line_length" = 0.45
+"n_contours" = 0.35
+"edge_density" = 0.2
+
+[difficulty.pixel_weights.tone]
+"gradient_smoothness" = 0.7
+"gray_entropy" = 0.3
+
+# Веса тегов: плюс — сложнее, минус — проще. Ключ «a|b» — группа похожих тегов.
+# Таблица из конфига заменяет таблицу по умолчанию целиком.
+[difficulty.tag_weights.lines]
+"armor" = 0.15
+"mecha" = 0.2
+"lace" = 0.15
+"frills" = 0.1
+
+[difficulty.tag_weights.tone]
+"flat_color" = -0.3
+"lineart" = -0.3
+"sketch" = -0.15
+"monochrome|greyscale" = -0.05
+
+[difficulty.tag_weights.subject]
+"chibi" = -0.8
+"simple_background|white_background" = -0.5
+"no_humans" = -0.4
+"upper_body|portrait" = -0.3
+"multiple_girls|multiple_boys|2girls|2boys|3girls|3boys|4girls|4boys|5girls|5boys|6+girls|6+boys|multiple_others" = 1.0
+"3girls|3boys|4girls|4boys|5girls|5boys|6+girls|6+boys|crowd" = 0.5
+"scenery|outdoors|indoors" = 0.6
+"hand_up|hands_up|own_hands_together|own_hands_clasped|interlocked_fingers|v|spread_fingers|outstretched_hand|open_hand|holding_hands|heart_hands" = 0.3
+"holding_weapon|weapon" = 0.4
+"foreshortening|perspective" = 0.6
+"from_below|from_above|dutch_angle" = 0.4
+"full_body" = 0.35
+"armor" = 0.4
+"mecha" = 0.6
+"lace|frills" = 0.2
+"water" = 0.2
+"gradient_background" = 0.05
+
+# Метки вида: тег и порог, с которого он действует.
+[difficulty.kind_tags.photo]
+"photorealistic" = 0.35
+"photo_(medium)" = 0.35
+"realistic" = 0.7
+
+[difficulty.kind_tags.pixel_art]
+"pixel_art" = 0.35
+"pixelated" = 0.5

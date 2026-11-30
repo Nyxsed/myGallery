@@ -9,8 +9,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from gallery import query, stages, tagger
+from gallery.calibrate import CalibrationResult, calibrate, suggest
 from gallery.config import Config, ConfigError, load_config
 from gallery.db import connect
+from gallery.difficulty import reason_text, top_reasons
+from gallery.difficulty_stage import Row, easiest, rate, ratings, run_difficulty
 from gallery.dupes import find_dupes
 from gallery.metrics_stage import Distribution, describe, run_metrics
 from gallery.purge import Candidate, apply_purge, parse_age, plan_purge
@@ -40,7 +43,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _protect_query(argv: list[str]) -> list[str]:
-    """Запрос find вида «-comic» argparse принял бы за опцию: добавляем пробел впереди."""
+    """Запрос вида «-comic» argparse принял бы за опцию: добавляем пробел впереди."""
+    if "--tags" in argv[:-1]:
+        at = argv.index("--tags") + 1
+        argv = argv[:at] + [" " + argv[at]] + argv[at + 1 :]
     if "find" not in argv:
         return argv
     start = argv.index("find") + 1
@@ -106,6 +112,30 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("query", help="пробел — И, -тег — НЕ, a|b — ИЛИ")
     command.add_argument("--limit", type=_positive, help="показать не больше N путей")
     command.set_defaults(handler=cmd_find)
+
+    command = commands.add_parser("difficulty", help="пересчитать оценки сложности")
+    command.add_argument("--dry-run", action="store_true", help="посчитать, но не записывать")
+    command.add_argument("--start-weights", action="store_true", help="без весов калибровки")
+    command.set_defaults(handler=cmd_difficulty)
+
+    command = commands.add_parser("easy", help="самые простые картинки")
+    command.add_argument("--n", type=_positive, default=20, help="сколько картинок")
+    command.add_argument("--tags", help='запрос по тегам, например "1girl -multiple_girls"')
+    command.add_argument("--level", type=int, choices=range(1, 6), help="только этот уровень")
+    command.set_defaults(handler=cmd_easy)
+
+    command = commands.add_parser("rate", help="оценить сложность: 1 легко, 2 средне, 3 сложно")
+    command.add_argument("image", help="путь к файлу или начало sha256")
+    command.add_argument("value", type=int, choices=(1, 2, 3))
+    command.set_defaults(handler=cmd_rate)
+
+    command = commands.add_parser("rate-suggest", help="что оценить, чтобы помочь калибровке")
+    command.add_argument("--n", type=_positive, default=30, help="сколько картинок")
+    command.set_defaults(handler=cmd_rate_suggest)
+
+    command = commands.add_parser("calibrate", help="подобрать веса по своим оценкам")
+    command.add_argument("--dry-run", action="store_true", help="только показать результат")
+    command.set_defaults(handler=cmd_calibrate)
 
     command = commands.add_parser("status", help="состояние этапов")
     command.set_defaults(handler=cmd_status)
@@ -230,6 +260,79 @@ def cmd_find(conn: sqlite3.Connection, config: Config, args: argparse.Namespace)
     for path in result.paths[: args.limit]:
         print(path)
     print(f"Найдено: {len(result.paths)}", file=sys.stderr)
+
+
+def cmd_difficulty(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    started = time.perf_counter()
+    summary = run_difficulty(conn, config, args.dry_run, args.start_weights)
+    if args.dry_run:
+        print("DRY-RUN: оценки не записаны.")
+    _print_summary("difficulty", asdict(summary), started)
+    if summary.waiting:
+        print("У части картинок нет метрик или тегов: запусти gallery metrics и gallery tag.")
+
+
+def cmd_easy(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    rows = easiest(conn, config, args.n, args.tags, args.level)
+    for row in rows:
+        print(_difficulty_line(row))
+    if not rows:
+        print("Ничего не найдено (проверь, что запускался gallery difficulty).", file=sys.stderr)
+
+
+def cmd_rate(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    ids = query.resolve_image(conn, args.image)
+    if len(ids) != 1:
+        print("Картинка не найдена." if not ids else "Под это начало sha256 подходят несколько.")
+        return
+    try:
+        rate(conn, ids[0], args.value)
+    except ValueError as error:
+        print(f"Не сохранено: {error}.")
+        return
+    print(f"Сохранено. Всего оценок: {len(ratings(conn))}")
+
+
+def cmd_rate_suggest(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    rows = suggest(conn, args.n)
+    for row in rows:
+        print(_difficulty_line(row))
+    if not rows:
+        print("Нечего предложить: запусти gallery difficulty.", file=sys.stderr)
+        return
+    print(f"Оценок сейчас: {len(ratings(conn))}. Оценить: gallery rate <путь> 1|2|3")
+
+
+def cmd_calibrate(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    _print_calibration(calibrate(conn, config, args.dry_run), args.dry_run)
+
+
+def _print_calibration(result: CalibrationResult, dry_run: bool) -> None:
+    if not result.enough:
+        print(f"Мало оценок: {result.count}, нужно не меньше {result.required}.")
+        return
+    print(f"Оценок: {result.count}; alpha: {result.alpha}")
+    print(f"Spearman стартовой формулы: {result.before:.3f}")
+    print(f"Spearman после калибровки (на отложенных картинках): {result.after:.3f}")
+    print("Самые весомые признаки:")
+    ranked = sorted(result.weights.items(), key=lambda item: (-abs(item[1]), item[0]))
+    for name, weight in ranked[:12]:
+        print(f"  {weight:>+7.3f}  {name}")
+    if not result.improved:
+        print("Лучше не стало: веса не сохранены.")
+    elif dry_run:
+        print("DRY-RUN: стало лучше, но веса не сохранены.")
+    else:
+        print(f"Веса сохранены: {result.saved}. Теперь запусти gallery difficulty.")
+
+
+def _difficulty_line(row: Row) -> str:
+    reasons = "; ".join(reason_text(*item) for item in top_reasons(row.components, row.level))
+    kind = "" if row.kind == "drawing" else f" [{row.kind}]"
+    return (
+        f"{row.score:>5.1f}  ур.{row.level}  Л{row.lines:>3.0f} Т{row.tone:>3.0f} "
+        f"С{row.subject:>3.0f}{kind}  {row.path}\n         {reasons}"
+    )
 
 
 def _tag_version(config: Config, model: str | None = None) -> str:

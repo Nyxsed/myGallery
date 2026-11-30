@@ -134,6 +134,30 @@ def effective_tags(
     )
 
 
+def tag_scores(
+    conn: sqlite3.Connection, tagger: TaggerConfig, names: set[str]
+) -> dict[str, dict[int, float]]:
+    """Вероятности тегов как непрерывные значения: имя → {image_id: 0..1}.
+
+    Берётся всё записанное моделью, без порогов показа; ручной тег — 1,
+    заблокированный пользователем не учитывается.
+    """
+    result: dict[str, dict[int, float]] = {name: {} for name in names}
+    if not names:
+        return result
+    marks = ",".join(f":name{i}" for i in range(len(names)))
+    params = {"model": tagger.model, **{f"name{i}": n for i, n in enumerate(sorted(names))}}
+    auto = f"""SELECT a.image_id, t.name, a.score FROM auto_tags a JOIN tags t ON t.id = a.tag_id
+        WHERE a.model = :model AND t.name IN ({marks})
+          AND NOT EXISTS (SELECT 1 FROM manual_tag_blocks b
+                          WHERE b.image_id = a.image_id AND b.tag_id = a.tag_id)"""
+    manual = f"""SELECT m.image_id, t.name, 1.0 AS score
+        FROM manual_tags m JOIN tags t ON t.id = m.tag_id WHERE t.name IN ({marks})"""
+    for image_id, name, score in conn.execute(f"{auto} UNION ALL {manual}", params):
+        result[name][image_id] = max(score, result[name].get(image_id, 0.0))
+    return result
+
+
 def restricted_ids(conn: sqlite3.Connection) -> set[int]:
     """Картинки, исключённые из любой выдачи (см. описание модуля)."""
     youth = _ids_with_tags(conn, _YOUTH_TAGS, _YOUTH_MIN_SCORE)

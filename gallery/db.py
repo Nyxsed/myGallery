@@ -138,8 +138,18 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Три отдельные оценки сложности и метка вида картинки."""
+    for axis in ("lines", "tone", "subject"):
+        conn.execute(f"ALTER TABLE difficulty ADD COLUMN {axis} REAL NOT NULL DEFAULT 0")
+    conn.execute(
+        """ALTER TABLE difficulty ADD COLUMN kind TEXT NOT NULL DEFAULT 'drawing'
+           CHECK (kind IN ('drawing', 'photo', 'pixel_art'))"""
+    )
+
+
 # Старые миграции не меняются: новое изменение схемы — новая функция в конце списка.
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_v1]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_v1, _migrate_v2]
 
 
 def utcnow() -> str:

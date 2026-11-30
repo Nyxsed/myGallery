@@ -17,6 +17,9 @@ STAGES: dict[str, str] = {
     "tag": "1",  # полная версия включает имя модели, см. version_of
 }
 
+# Сложность пересчитывается целиком, без stage_runs: версия хранится в таблице difficulty.
+DIFFICULTY_VERSION = "1"
+
 # Условие «картинка доступна для обработки»; таблица images под алиасом i.
 ACTIVE = """
     i.status = 'ok'

@@ -40,9 +40,12 @@ E:\projects\Python\anime_gallery\
     tagger.py                # модели WD Tagger: реестр, скачивание, предобработка, ONNX
     tag_stage.py             # этап tag: конвейер, запись, удаление тегов модели
     query.py                 # эффективные теги и поиск (CLI, сервер, экспорт)
-    # следующие этапы: difficulty.py
-    # embeddings.py  export.py  server.py
+    difficulty.py            # формула сложности: чистые функции
+    difficulty_stage.py      # признаки из базы, пересчёт, выборки, ручные оценки
+    calibrate.py             # ридж-регрессия по оценкам, подбор картинок для оценки
+    # следующие этапы: embeddings.py  export.py  server.py
   tools\metric_extremes.py   # HTML для проверки метрик глазами
+  tools\difficulty_ladder.py # HTML с примерами каждого уровня сложности
   web\                       # фронтенд (vanilla JS + CSS, без сборщиков)
   tests\
   docs\ARCHITECTURE.md  docs\DECISIONS.md  docs\USAGE.md
@@ -57,7 +60,8 @@ thumbs\ab\abcdef....webp     # превью по хешу содержимого
 logs\
 reports\                     # отчёты, например metric_extremes.html
 backups\                     # копии БД (этап 07)
-difficulty_weights.json      # веса после калибровки (этап 04)
+difficulty_weights.json      # действующие веса после калибровки
+difficulty_weights_<дата>.json  # копии всех сохранённых калибровок
 ```
 
 Каталог моделей (`models_dir` из конфига, по умолчанию `D:\AI\anime-gallery-models`): по папке на модель с `model.onnx` и `selected_tags.csv`.
@@ -84,6 +88,9 @@ character_threshold = 0.85
 providers = ["CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider"]
 batch_size = 8
 
+[difficulty]                   # веса и пороги, см. config.example.toml
+min_ratings = 60
+
 [server]
 host = "127.0.0.1"
 port = 8765
@@ -101,7 +108,7 @@ port = 8765
 - `auto_tags` — `(image_id, tag_id, model, score)`: всё со score ≥ `store_min_score`; пороги показа применяются при запросе. Версия этапа `tag` — `<алгоритм>:<модель>`.
 - `manual_tags` — `(image_id, tag_id, added_at)`, плюс `manual_tag_blocks` для автотегов, которые пользователь явно удалил (чтобы они не возвращались).
 - `metrics` — `(image_id, name, value)` или широкая таблица; сырые пиксельные метрики.
-- `difficulty` — `image_id`, `score` (0–100), `level` (1–5), `version`, `components` (JSON с вкладом каждой метрики). На этапе 04 новой миграцией добавляются отдельные оценки «Линии», «Тон» и «Сюжет», чтобы по ним можно было сортировать и фильтровать.
+- `difficulty` — `image_id`, `score` (0–100), `level` (1–5), `version`, `components` (JSON с вкладом каждой метрики). Миграция v2 добавила отдельные оценки `lines`, `tone`, `subject` (0–100), по которым можно сортировать и фильтровать, и метку `kind` (`drawing` | `photo` | `pixel_art`). Таблица пересчитывается целиком (`gallery difficulty`) без `stage_runs`; в `version` — версия формулы и дата калибровки. Картинки, исключённые из выдачи, не оцениваются.
 - `ratings` — ручные оценки сложности для калибровки: `image_id`, `value` (1 = легко, 2 = средне, 3 = сложно), `rated_at`.
 - `collections`, `collection_items` — пользовательские группы.
 - `image_flags` — `favorite`, `hidden`, `drawn` (уже нарисовал), заметка.
