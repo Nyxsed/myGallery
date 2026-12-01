@@ -8,8 +8,9 @@
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from itertools import chain
 
 from gallery import catalog, query
 from gallery.config import Config
@@ -28,6 +29,7 @@ class Library:
         self.conn = connect(config.db_path, shared=True)
         self.lock = threading.RLock()
         self._snapshot: catalog.Snapshot | None = None
+        self._tags: dict[int, tuple[tuple[str, str], ...]] | None = None
         self._counts: Counter[tuple[str, str]] | None = None
         self._lists: dict[tuple, list[catalog.Item]] = {}
         self._seen = -1
@@ -41,7 +43,7 @@ class Library:
             version = self.conn.execute("PRAGMA data_version").fetchone()[0]
             if version != self._seen:
                 self._seen = version
-                self._snapshot, self._counts = None, None
+                self._snapshot, self._tags, self._counts = None, None, None
                 self._lists.clear()
             if self._snapshot is None:
                 self._snapshot = catalog.build_snapshot(self.conn, self.config.tagger)
@@ -71,14 +73,30 @@ class Library:
         items = self.snapshot().items
         return [i for i in dict.fromkeys(ids) if i in items]
 
-    def tag_counts(self) -> Counter[tuple[str, str]]:
-        """(имя, категория) → картинок. Первый расчёт занимает несколько секунд."""
+    def tag_index(self) -> dict[int, tuple[tuple[str, str], ...]]:
+        """Теги картинок обычной галереи. Первый расчёт занимает несколько секунд."""
         with self.lock:
             snapshot = self.snapshot()
+            if self._tags is None:
+                self._tags = query.image_tags(self.conn, self.config.tagger, snapshot.labeled)
+                self._counts = None
+            return self._tags
+
+    def tag_counts(self) -> Counter[tuple[str, str]]:
+        """(имя, категория) → картинок во всей галерее."""
+        with self.lock:
+            index = self.tag_index()
             if self._counts is None:
-                rows = query.tag_counts(self.conn, self.config.tagger, set(snapshot.items))
-                self._counts = Counter({(name, category): n for name, category, n in rows})
+                self._counts = _count(index.values())
             return self._counts
+
+    def tag_counts_within(self, ids: set[int]) -> Counter[tuple[str, str]]:
+        """То же только по картинкам из ids: какие теги есть в текущей выдаче."""
+        with self.lock:
+            index = self.tag_index()
+            if len(ids) >= len(index) and index.keys() <= ids:
+                return self.tag_counts()
+            return _count(index.get(i, ()) for i in ids)
 
     @contextmanager
     def writing(self) -> Iterator[sqlite3.Connection]:
@@ -94,32 +112,25 @@ class Library:
     def edit_tags(self, ids: list[int], change: Callable[[sqlite3.Connection, int], None]) -> None:
         """Правка тегов: от них зависят выдача и исключения, поэтому снимок строится заново."""
         with self.lock:
-            before = self._tags_of(ids)
             with self.writing() as conn:
                 for image_id in ids:
                     change(conn, image_id)
             self._snapshot = None
-            self._update_counts(ids, before)
+            self._refresh_tags(ids)
 
-    def _tags_of(self, ids: list[int]) -> dict[int, set[tuple[str, str]]]:
-        """Теги картинок из выдачи; у остальных — пусто, они в частотах не участвуют."""
-        if self._counts is None:
-            return {}
-        items = self.snapshot().items
-        tagger = self.config.tagger
-        return {
-            i: {(t.name, t.category) for t in query.effective_tags(self.conn, tagger, i)}
-            if i in items
-            else set()
-            for i in ids
-        }
-
-    def _update_counts(self, ids: list[int], before: dict[int, set[tuple[str, str]]]) -> None:
-        self.snapshot()  # чужой коммит мог сбросить частоты: тогда они посчитаются заново
-        if self._counts is None or not before:
+    def _refresh_tags(self, ids: list[int]) -> None:
+        """Обновляет в индексе только изменённые картинки: целиком он строится долго."""
+        if self._tags is None:
             return
-        after = self._tags_of(ids)
+        labeled = self.snapshot().labeled  # чужой коммит мог сбросить индекс целиком
+        if self._tags is None:
+            return
+        found = query.image_tags(self.conn, self.config.tagger, set(ids) & labeled, only=True)
         for image_id in ids:
-            self._counts.subtract(before[image_id])
-            self._counts.update(after[image_id])
-        self._counts = +self._counts  # нули убираются
+            self._tags.pop(image_id, None)
+        self._tags.update(found)
+        self._counts = None
+
+
+def _count(tags: Iterable[tuple[tuple[str, str], ...]]) -> Counter[tuple[str, str]]:
+    return Counter(chain.from_iterable(tags))

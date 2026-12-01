@@ -108,6 +108,11 @@ class Config:
     tagger: TaggerConfig = TaggerConfig()
     difficulty: DifficultyConfig = field(default_factory=DifficultyConfig)
     server: ServerConfig = ServerConfig()
+    source: Path | None = None  # файл, из которого прочитан конфиг
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
 
     @property
     def weights_path(self) -> Path:
@@ -160,6 +165,7 @@ def load_config(path: Path) -> Config:
         tagger=_load_tagger(raw.get("tagger", {})),
         difficulty=_load_difficulty(raw.get("difficulty", {})),
         server=_load_server(raw.get("server", {})),
+        source=path.resolve(),
     )
     _prepare_dirs(config)
     return config

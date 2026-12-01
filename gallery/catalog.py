@@ -55,6 +55,7 @@ class Filters:
     show_hidden: bool = False
     hide_unsuitable: bool = False
     collection: int | None = None
+    unlabeled: bool = False  # категория «Неразмеченные» вместо обычной галереи
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,13 @@ class Snapshot:
     restricted: set[int]
     mono: set[int]
     comic: set[int]
+    unlabeled: set[int] = field(default_factory=set)
     terms: dict[query.Term, set[int]] = field(default_factory=dict)  # кеш запросов по тегам
+
+    @property
+    def labeled(self) -> set[int]:
+        """Обычная галерея: всё, кроме неразмеченных."""
+        return set(self.items) - self.unlabeled
 
 
 def build_snapshot(conn: sqlite3.Connection, tagger: TaggerConfig) -> Snapshot:
@@ -82,7 +89,7 @@ def build_snapshot(conn: sqlite3.Connection, tagger: TaggerConfig) -> Snapshot:
     mono |= _match_any(conn, tagger, MONO_TAGS, visible)
     comic = _flagged(conn, "likely_comic") & visible
     comic |= _match_any(conn, tagger, COMIC_TAGS, visible)
-    return Snapshot(items, restricted, mono, comic)
+    return Snapshot(items, restricted, mono, comic, query.unlabeled_ids(conn) & visible)
 
 
 def _load_items(conn: sqlite3.Connection, restricted: set[int]) -> dict[int, Item]:
@@ -147,7 +154,7 @@ def select(
     conn: sqlite3.Connection, tagger: TaggerConfig, snapshot: Snapshot, filters: Filters
 ) -> list[Item]:
     """Картинки снимка, прошедшие все фильтры (без сортировки)."""
-    ids = set(snapshot.items)
+    ids = set(snapshot.unlabeled) if filters.unlabeled else snapshot.labeled
     for term in query.parse_query(filters.q):
         matched = _term_ids(conn, tagger, snapshot, term)
         ids = ids - matched if term.negated else ids & matched
@@ -232,7 +239,11 @@ def similar(snapshot: Snapshot, image_id: int, count: int) -> list[tuple[Item, i
     origin = snapshot.items.get(image_id)
     if origin is None or origin.phash is None:
         return []
-    others = [i for i in snapshot.items.values() if i.phash is not None and i.id != image_id]
+    others = [
+        i
+        for i in snapshot.items.values()
+        if i.phash is not None and i.id != image_id and i.id not in snapshot.unlabeled
+    ]
     if not others:
         return []
     hashes = np.array([i.phash for i in others], dtype=np.int64).view(np.uint64)

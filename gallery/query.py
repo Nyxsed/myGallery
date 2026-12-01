@@ -191,6 +191,27 @@ def _explicitly_rated(conn: sqlite3.Connection) -> set[int]:
     return {row["image_id"] for row in rows if row["name"] in _EXPLICIT_RATINGS}
 
 
+def unlabeled_ids(conn: sqlite3.Connection) -> set[int]:
+    """Картинки, которых не видела ни одна модель: проверить исключение из выдачи нечем.
+
+    Они не участвуют в поиске и статистике; веб-интерфейс показывает их отдельной категорией.
+    Оставшиеся автотеги считаются разметкой: иначе tag --force прятал бы всю галерею.
+    """
+    # Большая таблица auto_tags читается только для картинок без отметки этапа: поиск по ней
+    # для всей коллекции на жёстком диске с холодным кешем занимает минуты.
+    rows = conn.execute(
+        """SELECT id FROM images EXCEPT
+           SELECT image_id FROM stage_runs WHERE stage = 'tag' AND error IS NULL"""
+    ).fetchall()
+    has_tags = "SELECT 1 FROM auto_tags WHERE image_id = ? LIMIT 1"
+    return {row[0] for row in rows if conn.execute(has_tags, (row[0],)).fetchone() is None}
+
+
+def searchable_ids(conn: sqlite3.Connection) -> set[int]:
+    """Доступные размеченные картинки без исключённых из выдачи."""
+    return set(stages.active(conn)) - restricted_ids(conn) - unlabeled_ids(conn)
+
+
 def parse_query(text: str) -> list[Term]:
     """Пробел — И, «-тег» — НЕ, «a|b» — ИЛИ."""
     terms = []
@@ -204,7 +225,7 @@ def parse_query(text: str) -> list[Term]:
 
 
 def search_ids(conn: sqlite3.Connection, tagger: TaggerConfig, terms: list[Term]) -> set[int]:
-    return filter_ids(conn, tagger, terms, set(stages.active(conn)) - restricted_ids(conn))
+    return filter_ids(conn, tagger, terms, searchable_ids(conn))
 
 
 def filter_ids(
@@ -251,25 +272,48 @@ def top_tags(
     conn: sqlite3.Connection, tagger: TaggerConfig, count: int
 ) -> list[tuple[str, str, int]]:
     """Самые частые эффективные теги доступных картинок: (имя, категория, картинок)."""
-    visible = set(stages.active(conn)) - restricted_ids(conn)
+    visible = searchable_ids(conn)
     return tag_counts(conn, tagger, visible)[:count]
+
+
+def image_tags(
+    conn: sqlite3.Connection, tagger: TaggerConfig, visible: set[int], only: bool = False
+) -> dict[int, tuple[tuple[str, str], ...]]:
+    """Эффективные теги каждой картинки из visible: image_id → пары (имя, категория).
+
+    only — читать базу по одной картинке: для нескольких это быстрее, чем всю таблицу.
+    """
+    if only:
+        rows = [
+            (image_id, tag.name, tag.category)
+            for image_id in visible
+            for tag in effective_tags(conn, tagger, image_id)
+        ]
+    else:
+        rows = conn.execute(
+            f"SELECT image_id, name, category FROM ({_AUTO}) "
+            f"UNION ALL SELECT image_id, name, category FROM ({_MANUAL})",
+            _params(tagger),
+        )
+    # Один тег (по имени) считается у картинки один раз; категория — для показа.
+    found: dict[int, dict[str, str]] = {}
+    for image_id, name, category in rows:
+        if image_id in visible:
+            found.setdefault(image_id, {})[name] = category
+    # Одинаковые пары хранятся в памяти один раз.
+    pairs: dict[tuple[str, str], tuple[str, str]] = {}
+    return {
+        image_id: tuple(pairs.setdefault(pair, pair) for pair in tags.items())
+        for image_id, tags in found.items()
+    }
 
 
 def tag_counts(
     conn: sqlite3.Connection, tagger: TaggerConfig, visible: set[int]
 ) -> list[tuple[str, str, int]]:
     """Все эффективные теги картинок из visible, от частых к редким."""
-    rows = conn.execute(
-        f"SELECT image_id, name, category FROM ({_AUTO}) "
-        f"UNION ALL SELECT image_id, name, category FROM ({_MANUAL})",
-        _params(tagger),
-    )
-    # Один тег (по имени) считается у картинки один раз; категория — для показа.
-    pairs: dict[tuple[int, str], str] = {}
-    for row in rows:
-        if row["image_id"] in visible:
-            pairs[row["image_id"], row["name"]] = row["category"]
-    counter = Counter((name, category) for (_, name), category in pairs.items())
+    tags = image_tags(conn, tagger, visible)
+    counter = Counter(pair for found in tags.values() for pair in found)
     ranked = sorted(counter.items(), key=lambda item: (-item[1], item[0]))
     return [(name, category, total) for (name, category), total in ranked]
 
@@ -304,4 +348,5 @@ def stored_tags(
 
 def display_name(name: str) -> str:
     """Подчёркивания показываются пробелами; в коротких смайлах-тегах остаются."""
-    return name if len(name) <= 3 or not re.search(r"[a-z]{2}", name) else name.replace("_", " ")
+    keep = len(name) <= 3 or not re.search(r"[^\W\d_]{2}", name)  # две буквы любого алфавита
+    return name if keep else name.replace("_", " ")

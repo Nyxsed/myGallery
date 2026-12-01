@@ -24,7 +24,7 @@ from gallery.calibrate import suggest
 from gallery.config import Config
 from gallery.db import connect
 from gallery.difficulty_stage import ratings, store_rating
-from gallery.jobs import CalibrationJob
+from gallery.jobs import CalibrationJob, UpdateJob
 from gallery.library import Library, NotVisible
 from gallery.thumbs import thumb_path
 
@@ -100,6 +100,7 @@ class NameBody(BaseModel):
 def create_app(config: Config, warm_up: bool = False) -> FastAPI:
     library = Library(config)
     job = CalibrationJob(config)
+    updates = UpdateJob(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -109,13 +110,14 @@ def create_app(config: Config, warm_up: bool = False) -> FastAPI:
         library.close()
 
     app = FastAPI(title="anime-gallery", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.state.library, app.state.job = library, job
+    app.state.library, app.state.job, app.state.updates = library, job, updates
     _add_protection(app)
     _add_errors(app)
     _add_image_routes(app, library)
     _add_edit_routes(app, library)
     _add_collection_routes(app, library)
     _add_calibration_routes(app, library, job)
+    _add_update_routes(app, updates)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app
 
@@ -175,6 +177,7 @@ def parse_filters(
     show_hidden: bool = False,
     hide_unsuitable: bool = False,
     collection: int | None = None,
+    unlabeled: bool = False,
 ) -> catalog.Filters:
     bounds = {
         "difficulty": (diff_min, diff_max),
@@ -198,6 +201,7 @@ def parse_filters(
         show_hidden=show_hidden,
         hide_unsuitable=hide_unsuitable,
         collection=collection,
+        unlabeled=unlabeled,
     )
 
 
@@ -319,6 +323,11 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
     def tags(prefix: str = "", limit: Annotated[int, Query(ge=1, le=100)] = 20) -> dict:
         return {"tags": _suggest_tags(library, prefix, limit)}
 
+    @app.get("/api/tags/available")
+    def available_tags(filters: FiltersParam, prefix: str = "") -> dict:
+        """Все теги текущей выдачи, от частых к редким: что ещё можно добавить в фильтр."""
+        return {"tags": _available_tags(library, filters, prefix)}
+
     @app.get("/api/stats")
     def stats() -> dict:
         return _stats(library)
@@ -343,24 +352,58 @@ def reveal(path: str) -> None:
 
 def _suggest_tags(library: Library, prefix: str, limit: int) -> list[dict]:
     """Сначала теги, начинающиеся с prefix, затем с таким началом слова; внутри — частые."""
-    needle = "_".join(prefix.lower().split())
+    needle = _needle(prefix)
     with library.lock:
         counts = list(library.tag_counts().items())
     found = []
     for (name, category), count in counts:
-        if name.startswith(needle):
-            found.append((0, -count, name, category))
-        elif f"_{needle}" in name or f"({needle}" in name:
-            found.append((1, -count, name, category))
+        rank = _match_rank(name, needle)
+        if rank is not None:
+            found.append((rank, -count, name, category))
     return [
-        {"name": name, "display": query.display_name(name), "category": category, "count": -negated}
-        for _, negated, name, category in sorted(found)[:limit]
+        _tag_entry(name, category, -count) for _, count, name, category in sorted(found)[:limit]
     ]
+
+
+def _available_tags(library: Library, filters: catalog.Filters, prefix: str) -> list[dict]:
+    """Уже выбранные теги не повторяются: они есть у всей выдачи."""
+    needle = _needle(prefix)
+    chosen = {
+        term.names[0]
+        for term in query.parse_query(filters.q)
+        if not term.negated and len(term.names) == 1
+    }
+    with library.lock:
+        shown = {item.id for item in library.listing(filters, "added", False, 0)}
+        counts = list(library.tag_counts_within(shown).items())
+    found = sorted(
+        (-count, name, category)
+        for (name, category), count in counts
+        if name not in chosen and _match_rank(name, needle) is not None
+    )
+    return [_tag_entry(name, category, -count) for count, name, category in found]
+
+
+def _needle(prefix: str) -> str:
+    return "_".join(prefix.lower().split())
+
+
+def _match_rank(name: str, needle: str) -> int | None:
+    """0 — имя начинается с needle, 1 — так начинается слово в нём, None — не подходит."""
+    if name.startswith(needle):
+        return 0
+    return 1 if f"_{needle}" in name or f"({needle}" in name else None
+
+
+def _tag_entry(name: str, category: str, count: int) -> dict:
+    return {"name": name, "display": query.display_name(name), "category": category, "count": count}
 
 
 def _stats(library: Library) -> dict:
     with library.lock:
-        items = library.snapshot().items
+        snapshot = library.snapshot()
+        items = {i: snapshot.items[i] for i in snapshot.labeled}
+        unlabeled = len(snapshot.unlabeled)
         flags = [f for i, f in catalog.load_flags(library.conn).items() if i in items]
         rated = sum(1 for i in ratings(library.conn) if i in items)
     levels = {level: 0 for level in range(1, 6)}
@@ -369,6 +412,7 @@ def _stats(library: Library) -> dict:
             levels[item.level] += 1
     return {
         "images": len(items),
+        "unlabeled": unlabeled,
         "scored": sum(levels.values()),
         "levels": levels,
         "rated": rated,
@@ -466,7 +510,7 @@ def _add_collection_routes(app: FastAPI, library: Library) -> None:
     @app.get("/api/collections")
     def collections() -> dict:
         with library.lock:
-            visible = set(library.snapshot().items)
+            visible = library.snapshot().labeled
             return {"collections": userdata.list_collections(library.conn, visible)}
 
     @app.post("/api/collections", status_code=201)
@@ -509,6 +553,19 @@ def _add_calibration_routes(app: FastAPI, library: Library, job: CalibrationJob)
     @app.get("/api/calibrate")
     def status() -> dict:
         return job.status()
+
+
+def _add_update_routes(app: FastAPI, updates: UpdateJob) -> None:
+    # Изменения от update сервер замечает сам: это чужие коммиты (см. library.py).
+    @app.post("/api/update", status_code=202)
+    def start() -> dict:
+        if not updates.start():
+            raise HTTPException(409, "обновление уже идёт")
+        return updates.status()
+
+    @app.get("/api/update")
+    def status() -> dict:
+        return updates.status()
 
 
 def serve(config: Config, port: int) -> None:

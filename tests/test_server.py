@@ -207,6 +207,43 @@ def test_tag_autocomplete_order(client, ids):
     assert (found[0]["name"], found[0]["count"]) == ("1girl", 5)
 
 
+def available(client, **params) -> list[tuple[str, int]]:
+    response = client.get("/api/tags/available", params=params)
+    assert response.status_code == 200, response.text
+    return [(tag["name"], tag["count"]) for tag in response.json()["tags"]]
+
+
+def test_available_tags_follow_selection(client, ids):
+    everything = available(client)
+    assert everything == [("1girl", 5), ("comic", 1), ("monochrome", 1), ("smile", 1)]
+    # Выбранный тег не повторяется; остаются только встречающиеся вместе с ним.
+    assert available(client, q="smile") == [("1girl", 1)]
+    assert available(client, q="1girl -comic") == [("monochrome", 1), ("smile", 1)]
+    assert available(client, q="smile comic") == []
+    assert available(client, q="smile|comic") == [("1girl", 2), ("comic", 1), ("smile", 1)]
+    # Остальные фильтры тоже учитываются, а поиск по названию сохраняется.
+    assert available(client, levels="1") == [("1girl", 1), ("monochrome", 1)]
+    assert available(client, q="1girl", prefix="mono") == [("monochrome", 1)]
+    assert available(client, prefix="zzz") == []
+
+
+def test_available_tags_are_not_truncated(client, ids, conn):
+    for number in range(150):
+        auto(conn, ids["flat"], f"extra_{number:03}", 0.9)
+    assert len(available(client, q="comic")) == 151
+
+
+def test_tag_index_follows_edits(client, ids):
+    url = f"/api/images/{ids['sketch']}/tags"
+    assert ("fresh", 1) not in available(client)
+    client.post(url, json={"name": "fresh"})
+    assert ("fresh", 1) in available(client)
+    assert available(client, q="fresh") == [("1girl", 1), ("monochrome", 1)]
+    client.delete(url, params={"name": "1girl"})
+    assert available(client)[0] == ("1girl", 4)
+    assert available(client, q="fresh") == [("monochrome", 1)]
+
+
 def test_collections(client, ids):
     created = client.post("/api/collections", json={"name": " Мои  рефы "})
     assert created.status_code == 201

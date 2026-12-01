@@ -17,6 +17,9 @@
       <button data-mode="practice">Практика</button>
     </nav>
     <span id="total" class="muted"></span>
+    <button id="update" title="Найти новые, перенесённые и удалённые картинки и обработать их">
+      Обновить коллекцию</button>
+    <span id="update-status" class="muted"></span>
     <span class="spacer"></span>
     <label>Плитка <input id="tile-size" type="range" min="100" max="360" step="10"></label>
     <select id="sort" title="Сортировка">
@@ -35,12 +38,17 @@
   </header>
 
   <aside id="filters">
+    <section id="unlabeled-box" hidden>
+      <button id="unlabeled" class="pick">Неразмеченные</button>
+      <p id="unlabeled-note" class="warning" hidden>Эти картинки ещё не проверены фильтром
+        выдачи. Они появятся в галерее после разметки: нажми «Обновить коллекцию».</p>
+    </section>
     <section>
+      <div id="chips"></div>
       <div class="autocomplete">
         <input id="query" type="text" autocomplete="off" spellcheck="false"
                placeholder="теги: 1girl -comic a|b">
       </div>
-      <div id="chips"></div>
       <div id="unknown" class="warning"></div>
     </section>
     <section>

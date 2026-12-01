@@ -7,7 +7,7 @@ const OVERSCAN = 2;
 const CHECKS = ["mono", "favorite", "hide_drawn", "hide_unsuitable", "show_hidden"];
 const RANGES = ["diff", "lines", "tone", "subject"];
 const FILTER_KEYS = [
-  "q", "levels", "kind", "collection", ...CHECKS,
+  "q", "levels", "kind", "collection", "unlabeled", ...CHECKS,
   ...RANGES.flatMap((name) => [`${name}_min`, `${name}_max`]),
 ];
 const CATEGORIES = {
@@ -379,19 +379,68 @@ async function runBatch(button) {
 
 // ---------- автодополнение тегов ----------
 
-/** onPick получает имя тега; без выбранной подсказки Enter передаёт текст как есть. */
-function attachSuggestions(input, { lastToken = false, onPick }) {
-  const box = el("ul", { className: "suggestions", hidden: true });
+const SUGGESTION_CHUNK = 100; // столько строк добавляется за раз при прокрутке
+
+const topTags = (prefix) => api(`/api/tags?limit=12&prefix=${encodeURIComponent(prefix)}`);
+
+// Все теги текущей выдачи: после выбора тега остаются только встречающиеся вместе с ним.
+const availableTags = (prefix) =>
+  api(`/api/tags/available?${filterParams()}&prefix=${encodeURIComponent(prefix)}`);
+
+/**
+ * onPick получает имя тега; без выбранной подсказки Enter передаёт текст как есть.
+ * browse — список открывается и без набранного текста и остаётся открытым после выбора.
+ */
+function attachSuggestions(input, { lastToken = false, browse = false, source = topTags, onPick }) {
+  const box = el("ul", { className: browse ? "suggestions browse" : "suggestions", hidden: true });
   input.after(box);
   let found = [];
   let active = -1;
   let request = 0;
+  let shown = 0;
   const current = () => (lastToken ? input.value.split(/[\s|]/).pop() : input.value.trim())
     .replace(/^-/, "");
   const close = () => {
+    request += 1; // ответ, который ещё в пути, не должен открыть список снова
     box.hidden = true;
     found = [];
     active = -1;
+  };
+  const row = (tag, index) => el("li", {
+    className: index === active ? "selected" : "",
+    onmousedown: (event) => { event.preventDefault(); pick(tag.name); },
+  }, el("span", {}, tag.display), el("small", { className: "muted" }, String(tag.count)));
+  const grow = (count) => {
+    const next = found.slice(shown, count);
+    box.append(...next.map((tag, offset) => row(tag, shown + offset)));
+    shown += next.length;
+  };
+  const draw = () => {
+    const scroll = box.scrollTop;
+    const count = Math.max(shown, active + 1, SUGGESTION_CHUNK);
+    box.replaceChildren();
+    shown = 0;
+    grow(count);
+    box.scrollTop = scroll;
+    box.hidden = !found.length;
+    box.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
+  };
+  const load = async () => {
+    const prefix = current();
+    if (!prefix && !browse) {
+      close();
+      return;
+    }
+    request += 1;
+    const mine = request;
+    const data = await source(prefix);
+    if (mine !== request) return;
+    found = data.tags;
+    active = -1;
+    shown = 0;
+    box.replaceChildren();
+    box.scrollTop = 0;
+    draw();
   };
   const pick = (name) => {
     close();
@@ -401,44 +450,39 @@ function attachSuggestions(input, { lastToken = false, onPick }) {
     } else {
       onPick(name);
     }
+    if (browse && document.activeElement === input) load();
   };
-  const draw = () => {
-    box.replaceChildren(...found.map((tag, index) => el("li", {
-      className: index === active ? "selected" : "",
-      onmousedown: (event) => { event.preventDefault(); pick(tag.name); },
-    }, el("span", {}, tag.display), el("small", { className: "muted" }, String(tag.count)))));
-    box.hidden = !found.length;
-  };
-  input.addEventListener("input", async () => {
-    const prefix = current();
-    request += 1;
-    const mine = request;
-    if (!prefix) {
-      close();
-      return;
+  // Щелчок по полосе прокрутки не должен уводить фокус из поля и закрывать список.
+  box.addEventListener("mousedown", (event) => event.preventDefault());
+  box.addEventListener("scroll", () => {
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 100) {
+      grow(shown + SUGGESTION_CHUNK);
     }
-    const data = await api(`/api/tags?limit=12&prefix=${encodeURIComponent(prefix)}`);
-    if (mine !== request) return;
-    found = data.tags;
-    active = -1;
-    draw();
   });
+  input.addEventListener("input", load);
+  if (browse) {
+    input.addEventListener("focus", load);
+    input.addEventListener("click", () => { if (box.hidden) load(); });
+  }
   input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (!found.length) return;
+      if (!found.length) {
+        if (browse) load();
+        return;
+      }
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      active = (active + step + found.length + 1) % (found.length + 1);
-      if (active === found.length) active = -1;
+      active = (active + 1 + step + found.length + 1) % (found.length + 1) - 1;
       draw();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      request += 1;
       if (active >= 0) {
         pick(found[active].name);
       } else if (input.value.trim()) {
+        const text = input.value.trim();
         close();
-        onPick(input.value.trim());
+        onPick(text);
+        if (browse) load();
       }
     } else if (event.key === "Escape" && !box.hidden) {
       event.stopPropagation();
@@ -532,6 +576,7 @@ function syncControls() {
   $("#order").hidden = sortName() === "random";
   $("#reshuffle").hidden = sortName() !== "random";
   renderCollections();
+  renderUnlabeled();
 }
 
 // ---------- коллекции и статистика ----------
@@ -576,8 +621,26 @@ async function deleteCollection(collection) {
   if (state.params.get("collection") === String(collection.id)) applyFilters({ collection: "" });
 }
 
+function renderUnlabeled() {
+  const open = Boolean(state.params.get("unlabeled"));
+  const count = state.unlabeled || 0;
+  $("#unlabeled-box").hidden = !open && count === 0;
+  $("#unlabeled-note").hidden = !open;
+  $("#unlabeled").classList.toggle("active", open);
+  $("#unlabeled").textContent = open ? "← Вернуться в галерею" : `Неразмеченные (${count})`;
+}
+
+// У неразмеченных нет тегов и сложности: прежние фильтры спрятали бы всю категорию.
+function toggleUnlabeled() {
+  const open = Boolean(state.params.get("unlabeled"));
+  const cleared = Object.fromEntries(FILTER_KEYS.map((key) => [key, ""]));
+  applyFilters({ ...cleared, unlabeled: open ? "" : "1" });
+}
+
 async function loadStats() {
   const stats = await api("/api/stats");
+  state.unlabeled = stats.unlabeled;
+  renderUnlabeled();
   $("#stats").textContent = `Всего ${stats.images}, оценено сложностью ${stats.scored}. `
     + `Избранных ${stats.favorite}, нарисовано ${stats.drawn}, скрыто ${stats.hidden}. `
     + `Моих оценок ${stats.rated}.`;
@@ -1013,7 +1076,8 @@ const practice = { ids: [], position: 0, seconds: 0, left: 0, timer: 0, levels: 
 
 function practiceParams() {
   const params = filterParams();
-  for (const key of ["levels", "diff_min", "diff_max"]) params.delete(key);
+  // Неразмеченные в практику не попадают, даже когда открыта их категория.
+  for (const key of ["levels", "diff_min", "diff_max", "unlabeled"]) params.delete(key);
   if (practice.levels.length) params.set("levels", practice.levels.join(","));
   params.set("hide_drawn", "1");
   params.delete("show_hidden");
@@ -1165,6 +1229,68 @@ function onKey(event) {
   handler();
 }
 
+// ---------- обновление коллекции ----------
+
+const STEP_NAMES = {
+  scan: "поиск файлов", thumbs: "превью", metrics: "метрики",
+  tag: "теги", difficulty: "сложность",
+};
+const update = { timer: 0, running: false };
+
+function updateText(data) {
+  if (!data.step) return "Запуск…";
+  const count = data.target ? ` ${data.done} из ${data.target}` : "";
+  return `${data.index + 1}/${data.plan.length}: ${STEP_NAMES[data.step]}${count}`;
+}
+
+function updateSummary(data) {
+  const found = data.steps?.find((s) => s.name === "scan")?.counters || {};
+  const errors = (data.steps || []).reduce((sum, s) => sum + (s.counters.errors || 0), 0);
+  return `Обновлено: новых ${found.new || 0}, перенесено ${found.moved || 0}, `
+    + `изменено ${found.modified || 0}, пропало ${found.missing || 0}, ошибок файлов ${errors}`;
+}
+
+async function pollUpdate() {
+  clearTimeout(update.timer);
+  let data;
+  try {
+    data = await api("/api/update");
+  } catch {
+    update.timer = setTimeout(pollUpdate, 5000); // сервер мог не ответить во время записи
+    return;
+  }
+  if (data.state === "running") {
+    update.running = true;
+    $("#update").disabled = true;
+    $("#update-status").textContent = updateText(data);
+    update.timer = setTimeout(pollUpdate, 2000);
+    return;
+  }
+  $("#update").disabled = false;
+  $("#update-status").textContent = "";
+  if (!update.running) return; // о прошлом обновлении не напоминаем
+  update.running = false;
+  if (data.state === "error") toast(`Обновление: ${data.error}`, true);
+  else toast(updateSummary(data));
+  await Promise.all([reloadList({ keepScroll: true }), loadCollections(), loadStats()]);
+}
+
+async function startUpdate() {
+  if (!window.confirm("Найти изменения в папках и обработать новые картинки? "
+    + "Если новых много, это надолго.")) return;
+  try {
+    await api("/api/update", { method: "POST" });
+  } catch (error) {
+    if (error.status !== 409) { // 409 — уже идёт, просто показываем ход
+      toast(error.message, true);
+      return;
+    }
+  }
+  update.running = true;
+  $("#update").disabled = true;
+  pollUpdate();
+}
+
 // ---------- запуск ----------
 
 function bindHeader() {
@@ -1196,6 +1322,8 @@ function bindFilters() {
   $$(".dual").forEach(buildSlider);
   attachSuggestions($("#query"), {
     lastToken: true,
+    browse: true,
+    source: availableTags,
     onPick: (text) => {
       $("#query").value = "";
       addQueryTokens(text);
@@ -1204,6 +1332,7 @@ function bindFilters() {
   $$("[data-filter]").forEach((box) => box.addEventListener("change",
     () => applyFilters({ [box.dataset.filter]: box.checked })));
   $("#kind").addEventListener("change", (event) => applyFilters({ kind: event.target.value }));
+  $("#unlabeled").addEventListener("click", toggleUnlabeled);
   $("#reset").addEventListener("click",
     () => applyFilters(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""]))));
   $("#new-collection").addEventListener("submit", async (event) => {
@@ -1268,6 +1397,8 @@ async function start() {
   bindGrid();
   bindOverlays();
   syncControls();
+  $("#update").addEventListener("click", startUpdate);
+  pollUpdate();
   await Promise.all([reloadList(), loadCollections(), loadStats()]);
   if (currentMode() !== "gallery") setMode(currentMode());
 }

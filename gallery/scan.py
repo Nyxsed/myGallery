@@ -60,14 +60,27 @@ def scan(
     progress: bool = False,
 ) -> ScanSummary:
     """При limit пропавшие файлы не помечаются: область просмотрена не полностью."""
+    if dry_run:
+        with preview(conn, config, root, limit, progress) as summary:
+            return summary
     scopes = _resolve_scopes(config, root)
-    scanner = _Scanner(conn, config, progress, dry_run)
-    if not dry_run:
-        return scanner.run(scopes, limit)
-    # Всё выполняется в одной транзакции, которая в конце откатывается.
+    return _Scanner(conn, config, progress, dry_run=False).run(scopes, limit, root is None)
+
+
+@contextmanager
+def preview(
+    conn: sqlite3.Connection,
+    config: Config,
+    root: str | None = None,
+    limit: int | None = None,
+    progress: bool = False,
+) -> Iterator[ScanSummary]:
+    """Пробный скан: внутри блока база выглядит как после скана, на выходе всё откатывается."""
+    scopes = _resolve_scopes(config, root)
+    scanner = _Scanner(conn, config, progress, dry_run=True)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        return scanner.run(scopes, limit)
+        yield scanner.run(scopes, limit, root is None)
     finally:
         conn.execute("ROLLBACK")
 
@@ -115,7 +128,7 @@ class _Scanner:
         self.summary = ScanSummary()
         self.scan_id = 0
 
-    def run(self, scopes: list[Scope], limit: int | None) -> ScanSummary:
+    def run(self, scopes: list[Scope], limit: int | None, everything: bool) -> ScanSummary:
         label = ", ".join(join_path(s.root, s.subdir) for s in scopes)
         if limit is not None:
             label += f" (limit {limit})"
@@ -135,6 +148,8 @@ class _Scanner:
             self._process(files)
             if limit is None:
                 self._mark_missing(scope, result.unreadable)
+        if everything and limit is None:
+            self._mark_outside_roots()
         self._finish()
         return self.summary
 
@@ -231,9 +246,10 @@ class _Scanner:
             "SELECT id, root, rel_path FROM files WHERE image_id = ? ORDER BY id", (image_id,)
         ).fetchall()
         for row in rows:
-            # Недоступный корень — не доказательство, что файла нет.
-            old_path = join_path(row["root"], row["rel_path"])
-            if os.path.isdir(row["root"]) and not os.path.isfile(old_path):
+            # Недоступный корень из конфига — не доказательство, что файла нет.
+            # Корня, убранного из конфига (папку переименовали), может уже не быть.
+            reachable = os.path.isdir(row["root"]) or not self._configured(row["root"])
+            if reachable and not os.path.isfile(join_path(row["root"], row["rel_path"])):
                 return row
         return None
 
@@ -275,6 +291,25 @@ class _Scanner:
             if row["path_key"].startswith(prefix)
             and not any(is_inside(row["path_key"], b) for b in blocked)
         ]
+        now = utcnow()
+        with self._write():
+            self.conn.executemany(
+                "UPDATE files SET missing_since = ? WHERE id = ?", [(now, i) for i in gone]
+            )
+        self.summary.missing += len(gone)
+
+    def _configured(self, path: str) -> bool:
+        return any(is_inside(path, root) for root in self.config.roots)
+
+    def _mark_outside_roots(self) -> None:
+        """Пути вне нынешних roots: папку убрали из конфига или переименовали.
+
+        Пометка мягкая: если вернуть папку в roots, следующий скан снимет её.
+        """
+        rows = self.conn.execute(
+            "SELECT id, path_key FROM files WHERE missing_since IS NULL"
+        ).fetchall()
+        gone = [row["id"] for row in rows if not self._configured(row["path_key"])]
         now = utcnow()
         with self._write():
             self.conn.executemany(

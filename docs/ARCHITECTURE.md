@@ -48,8 +48,14 @@ E:\projects\Python\anime_gallery\
     catalog.py               # снимок выдачи: фильтры, сортировки, похожие по pHash
     card.py                  # карточка картинки
     userdata.py              # запись ручных тегов, блокировок, флагов, коллекций
-    jobs.py                  # калибровка в фоновом потоке
-    # следующие этапы: embeddings.py  export.py
+    jobs.py                  # калибровка в потоке, update отдельным процессом
+    update.py                # все этапы по порядку, пробный запуск, ход работы
+    lockfile.py  files.py    # блокировка по PID; атомарная запись файлов
+    export.py                # sidecar-файлы txt, xmp, json и манифест экспорта
+    sidecar_import.py        # теги из sidecar-файлов как ручные
+    backup.py  doctor.py     # копии базы; проверки, исправления, vacuum
+    cli_maintenance.py       # команды этих модулей
+    # отложено: embeddings.py (этап 06)
   tools\metric_extremes.py   # HTML для проверки метрик глазами
   tools\difficulty_ladder.py # HTML с примерами каждого уровня сложности
   web\                       # index.html, app.js, style.css (без сборщиков)
@@ -65,7 +71,11 @@ gallery.sqlite
 thumbs\ab\abcdef....webp     # превью по хешу содержимого, 2 уровня
 logs\
 reports\                     # отчёты, например metric_extremes.html
-backups\                     # копии БД (этап 07)
+backups\                     # копии БД, хранятся 10 последних
+export\<формат>\             # зеркало sidecar-файлов по умолчанию
+export_manifest.json         # что экспортировано: хеш, время, теги
+update.lock                  # есть, пока идёт update
+update_status.json           # ход и итог последнего update
 difficulty_weights.json      # действующие веса после калибровки
 difficulty_weights_<дата>.json  # копии всех сохранённых калибровок
 ```
@@ -133,17 +143,22 @@ port = 8765
 4. Файлы, которых не видели в этом прогоне → `missing_since = now` (мягкое удаление). Если файл вернулся, флаг снимается.
 5. `images`, у которых все `files` пропали, скрываются в UI. Окончательно удаляет их только `gallery purge --older-than 30d`: чистит строки и превью, но не трогает ручные данные без флага `--include-manual`.
 
-`gallery update` = scan → thumbs → metrics → tag → difficulty (→ embed, если включено). Каждый этап берёт только картинки без актуальной `stage_runs`.
+`gallery update` = scan → thumbs → metrics → tag → difficulty. Каждый этап берёт только картинки без актуальной `stage_runs`. Этап `embed` отложен вместе с этапом 06. Перед запуском делается копия базы.
+
+Полный `scan` (без `--root` и `--limit`) помечает пропавшими и пути вне нынешних `roots`.
+
+Отдельного уведомления серверу не нужно: коммиты `update` меняют `PRAGMA data_version`, и сервер строит снимок заново.
 
 ## Веб-сервер
 
 - Слушает только `127.0.0.1`. Запрос с другим `Host` отклоняется; запросы на изменение требуют заголовка `X-Gallery: 1`, поэтому чужая страница в браузере их не отправит. CORS не разрешён.
 - Файлы отдаются по `image_id`, путь берётся из первого непропавшего файла. Пути от клиента не принимаются. Если файла нет на диске, отдаётся картинка-заглушка.
 - Всё, что показывает сервер, берётся из снимка выдачи (`catalog.py`): картинки с доступным файлом минус `query.restricted_ids`. Для остальных API отвечает 404, в том числе на запись.
+- Неразмеченные (`query.unlabeled_ids`) есть в снимке, но видны только с фильтром `unlabeled=1`: в обычную выдачу, «похожие», частоты тегов, счётчики коллекций и статистику они не входят.
 - Все записи идут через одно соединение: `PRAGMA data_version` на нём меняется только от чужих коммитов (CLI), тогда снимок строится заново. После правки тегов снимок тоже строится заново.
 - Фильтрация, сортировка и страницы (по 200, `cursor` — смещение) — на сервере. Оценки без значения всегда в конце.
 
-API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/tags?prefix=`; `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`.
+API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/tags?prefix=` (подсказки по всей галерее), `/api/tags/available` (все теги выдачи с теми же параметрами фильтров, что у `/api/images`); `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`; `/api/update`.
 
 ## Соглашения по реализации
 

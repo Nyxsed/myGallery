@@ -10,13 +10,15 @@ import webbrowser
 from dataclasses import asdict
 from pathlib import Path
 
-from gallery import query, stages, tagger
+from gallery import cli_maintenance, query, stages, tagger
+from gallery.backup import backup_database
 from gallery.calibrate import CalibrationResult, calibrate, suggest
 from gallery.config import Config, ConfigError, load_config
 from gallery.db import connect
 from gallery.difficulty import reason_text, top_reasons
 from gallery.difficulty_stage import Row, easiest, rate, ratings, run_difficulty
 from gallery.dupes import find_dupes
+from gallery.lockfile import Busy
 from gallery.metrics_stage import Distribution, describe, run_metrics
 from gallery.purge import Candidate, apply_purge, parse_age, plan_purge
 from gallery.scan import scan
@@ -32,16 +34,19 @@ def main(argv: list[str] | None = None) -> int:
         _setup_logging(config)
         conn = connect(config.db_path)
         try:
-            args.handler(conn, config, args)
+            code = args.handler(conn, config, args)
         finally:
             conn.close()
     except ConfigError as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 2
+    except Busy as error:
+        print(f"Не запущено: {error}. Дождись окончания.", file=sys.stderr)
+        return 3
     except KeyboardInterrupt:
         print("Прервано. Уже обработанное сохранено.", file=sys.stderr)
         return 130
-    return 0
+    return code or 0
 
 
 def _protect_query(argv: list[str]) -> list[str]:
@@ -156,6 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--include-manual", action="store_true", help="и ручные данные")
     command.add_argument("--yes", action="store_true", help="выполнить (иначе только показать)")
     command.set_defaults(handler=cmd_purge)
+    cli_maintenance.register(commands, _positive)
     return parser
 
 
@@ -311,6 +317,8 @@ def cmd_rate_suggest(conn: sqlite3.Connection, config: Config, args: argparse.Na
 
 
 def cmd_calibrate(conn: sqlite3.Connection, config: Config, args: argparse.Namespace) -> None:
+    if not args.dry_run:
+        print(f"Копия базы: {backup_database(config).path.as_posix()}")
     _print_calibration(calibrate(conn, config, args.dry_run), args.dry_run)
 
 
