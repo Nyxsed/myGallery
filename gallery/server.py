@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from gallery import card, catalog, query, stages, userdata
+from gallery import card, catalog, clouds, query, stages, userdata
 from gallery.calibrate import suggest
 from gallery.config import Config
 from gallery.db import connect
@@ -97,6 +97,11 @@ class NameBody(BaseModel):
     name: str
 
 
+class CloudBody(BaseModel):
+    name: str
+    tags: Annotated[list[str], Field(max_length=200)]
+
+
 def create_app(config: Config, warm_up: bool = False) -> FastAPI:
     library = Library(config)
     job = CalibrationJob(config)
@@ -116,6 +121,7 @@ def create_app(config: Config, warm_up: bool = False) -> FastAPI:
     _add_image_routes(app, library)
     _add_edit_routes(app, library)
     _add_collection_routes(app, library)
+    _add_cloud_routes(app, library)
     _add_calibration_routes(app, library, job)
     _add_update_routes(app, updates)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
@@ -178,6 +184,8 @@ def parse_filters(
     hide_unsuitable: bool = False,
     collection: int | None = None,
     unlabeled: bool = False,
+    cloud: int | None = None,
+    cloud_ranked: bool = True,
 ) -> catalog.Filters:
     bounds = {
         "difficulty": (diff_min, diff_max),
@@ -202,6 +210,8 @@ def parse_filters(
         hide_unsuitable=hide_unsuitable,
         collection=collection,
         unlabeled=unlabeled,
+        cloud=cloud,
+        cloud_ranked=cloud_ranked,
     )
 
 
@@ -262,8 +272,12 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
         terms = query.parse_query(filters.q)
         with library.lock:
             unknown = query.unknown_names(library.conn, terms)
+        items = _briefs(library, found[cursor:end])
+        if filters.cloud is not None:
+            matched = library.cloud_matches(filters.cloud)
+            items = [{**item, "matched": matched.get(item["id"])} for item in items]
         return {
-            "items": _briefs(library, found[cursor:end]),
+            "items": items,
             "total": len(found),
             "next_cursor": end if end < len(found) else None,
             "unknown": unknown,
@@ -530,6 +544,46 @@ def _add_collection_routes(app: FastAPI, library: Library) -> None:
         with library.writing() as conn:
             _require_collection(conn, collection)
             userdata.delete_collection(conn, collection)
+        return {"ok": True}
+
+
+def _require_cloud(conn, cloud: int) -> None:
+    if clouds.get_tags(conn, cloud) is None:
+        raise HTTPException(404, "облако не найдено")
+
+
+def _list_clouds(library: Library) -> list[dict]:
+    """Число картинок — во всей галерее, без учёта фильтров."""
+    with library.lock:
+        found = clouds.load_all(library.conn)
+        if not found:
+            return []  # индекс тегов строится долго: без облаков он здесь не нужен
+        index = library.tag_index()
+        return [{**item, "count": len(clouds.matches(index, item["tags"]))} for item in found]
+
+
+def _add_cloud_routes(app: FastAPI, library: Library) -> None:
+    @app.get("/api/clouds")
+    def list_clouds() -> dict:
+        return {"clouds": _list_clouds(library)}
+
+    @app.post("/api/clouds", status_code=201)
+    def create(body: CloudBody) -> dict:
+        with library.writing() as conn:
+            return {"id": clouds.create(conn, body.name, body.tags)}
+
+    @app.put("/api/clouds/{cloud}")
+    def change(cloud: int, body: CloudBody) -> dict:
+        with library.writing() as conn:
+            _require_cloud(conn, cloud)
+            clouds.update(conn, cloud, body.name, body.tags)
+        return {"ok": True}
+
+    @app.delete("/api/clouds/{cloud}")
+    def delete(cloud: int) -> dict:
+        with library.writing() as conn:
+            _require_cloud(conn, cloud)
+            clouds.delete(conn, cloud)
         return {"ok": True}
 
 

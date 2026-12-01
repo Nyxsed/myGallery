@@ -56,6 +56,8 @@ class Filters:
     hide_unsuitable: bool = False
     collection: int | None = None
     unlabeled: bool = False  # категория «Неразмеченные» вместо обычной галереи
+    cloud: int | None = None  # облако тегов; отбор делает rank_by_matches
+    cloud_ranked: bool = True  # False — только отбор, порядок задаёт сортировка
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,15 @@ def sort_items(items: list[Item], sort: str, descending: bool = False, seed: int
         return rated + rest
     attribute = {"mtime": "mtime_ns", "added": "added", "name": "name", "size": "size"}[sort]
     return sorted(items, key=lambda i: (getattr(i, attribute), i.id), reverse=descending)
+
+
+def rank_by_matches(items: list[Item], matches: dict[int, int], ranked: bool) -> list[Item]:
+    """Оставляет картинки из matches; ranked — сначала с большим числом совпадений.
+
+    Сортировка устойчивая: при равном числе совпадений прежний порядок сохраняется.
+    """
+    found = [item for item in items if item.id in matches]
+    return sorted(found, key=lambda item: -matches[item.id]) if ranked else found
 
 
 def similar(snapshot: Snapshot, image_id: int, count: int) -> list[tuple[Item, int]]:

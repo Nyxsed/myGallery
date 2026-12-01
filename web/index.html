@@ -52,6 +52,12 @@
       <div id="unknown" class="warning"></div>
     </section>
     <section>
+      <h3>Облака тегов</h3>
+      <ul id="clouds" class="saved"></ul>
+      <p id="cloud-note" class="muted" hidden></p>
+      <button id="new-cloud">+ Новое облако</button>
+    </section>
+    <section>
       <h3>Уровень</h3>
       <div id="levels" class="levels"></div>
       <h3>Сложность</h3>
@@ -85,7 +91,7 @@
     </section>
     <section>
       <h3>Коллекции</h3>
-      <ul id="collections"></ul>
+      <ul id="collections" class="saved"></ul>
       <form id="new-collection">
         <input type="text" placeholder="новая коллекция" maxlength="100">
         <button>+</button>
@@ -121,10 +127,16 @@
 
   <div id="viewer" class="overlay" hidden>
     <div class="stage" id="viewer-stage">
-      <img id="viewer-image" alt="" draggable="false">
+      <div id="viewer-zoom" class="zoom">
+        <div class="flip">
+          <img id="viewer-image" alt="" draggable="false">
+          <svg class="grid-overlay" aria-hidden="true"></svg>
+        </div>
+      </div>
       <button class="nav prev" title="Предыдущая (←)">‹</button>
       <button class="nav next" title="Следующая (→)">›</button>
       <span id="viewer-position" class="position"></span>
+      <div class="ref-tools floating"></div>
     </div>
     <div id="panel"></div>
     <button class="close" title="Закрыть (Esc)">×</button>
@@ -166,13 +178,18 @@
           <option value="1800">30 мин</option>
         </select>
       </label>
+      <label>Тема <select id="practice-theme"></select></label>
       <span id="practice-clock" class="clock"></span>
       <span id="practice-info" class="muted"></span>
       <span class="spacer"></span>
       <button class="close-mode">Закрыть (Esc)</button>
     </div>
+    <div class="bar ref-tools"></div>
     <div class="stage">
-      <img id="practice-image" alt="">
+      <div class="flip">
+        <img id="practice-image" alt="">
+        <svg class="grid-overlay" aria-hidden="true"></svg>
+      </div>
       <div id="practice-empty" class="muted" hidden>Нет подходящих картинок</div>
     </div>
     <div class="bar center">
@@ -181,6 +198,31 @@
       <button data-practice="hard" class="big l5">Слишком сложно (3)</button>
     </div>
   </div>
+
+  <dialog id="cloud-dialog">
+    <h2 id="cloud-title">Новое облако</h2>
+    <input id="cloud-name" type="text" maxlength="100" placeholder="название">
+    <div id="cloud-tags" class="row"></div>
+    <div class="autocomplete">
+      <input id="cloud-tag" type="text" autocomplete="off" spellcheck="false"
+             placeholder="добавить тег (Enter)">
+    </div>
+    <p class="muted">Будут показаны картинки, где есть хотя бы 2 тега из набора.</p>
+    <p id="cloud-error" class="warning" hidden></p>
+    <div class="row">
+      <button id="cloud-save">Сохранить</button>
+      <button id="cloud-cancel">Отмена</button>
+    </div>
+  </dialog>
+
+  <!-- Фильтр «ступени тона»: таблицы уровней заполняет app.js. -->
+  <svg class="defs" aria-hidden="true">
+    <filter id="posterize" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="discrete"/><feFuncG type="discrete"/><feFuncB type="discrete"/>
+      </feComponentTransfer>
+    </filter>
+  </svg>
 
   <div id="toast" hidden></div>
 </body>

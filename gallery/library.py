@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from itertools import chain
 
-from gallery import catalog, query
+from gallery import catalog, clouds, query
 from gallery.config import Config
 from gallery.db import connect, transaction
 
@@ -60,8 +60,18 @@ class Library:
                 found = catalog.select(self.conn, self.config.tagger, snapshot, filters)
                 while len(self._lists) >= CACHED_LISTS:
                     del self._lists[next(iter(self._lists))]
-                self._lists[key] = catalog.sort_items(found, sort, descending, seed)
+                found = catalog.sort_items(found, sort, descending, seed)
+                if filters.cloud is not None:
+                    matched = self.cloud_matches(filters.cloud)
+                    found = catalog.rank_by_matches(found, matched, filters.cloud_ranked)
+                self._lists[key] = found
             return self._lists[key]
+
+    def cloud_matches(self, cloud: int) -> dict[int, int]:
+        """image_id → число совпавших тегов; у несуществующего облака пусто."""
+        with self.lock:
+            tags = clouds.get_tags(self.conn, cloud)
+            return clouds.matches(self.tag_index(), tags) if tags else {}
 
     def item(self, image_id: int) -> catalog.Item:
         item = self.snapshot().items.get(image_id)

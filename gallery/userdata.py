@@ -152,10 +152,16 @@ def list_collections(conn: sqlite3.Connection, visible: set[int]) -> list[dict]:
     ]
 
 
-def _collection_name(conn: sqlite3.Connection, text: str, own_id: int | None = None) -> str:
+def clean_name(text: str, what: str) -> str:
+    """Имя коллекции или облака без лишних пробелов."""
     name = re.sub(r"\s+", " ", text).strip()
     if not name or len(name) > MAX_NAME_LENGTH:
-        raise InvalidInput(f"имя коллекции: от 1 до {MAX_NAME_LENGTH} символов")
+        raise InvalidInput(f"{what}: от 1 до {MAX_NAME_LENGTH} символов")
+    return name
+
+
+def _collection_name(conn: sqlite3.Connection, text: str, own_id: int | None = None) -> str:
+    name = clean_name(text, "имя коллекции")
     # Сравнение в Python: lower() в SQLite не понимает кириллицу.
     for row in conn.execute("SELECT id, name FROM collections"):
         if row["id"] != own_id and row["name"].lower() == name.lower():

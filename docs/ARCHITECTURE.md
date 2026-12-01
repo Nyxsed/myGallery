@@ -40,6 +40,7 @@ E:\projects\Python\anime_gallery\
     tagger.py                # модели WD Tagger: реестр, скачивание, предобработка, ONNX
     tag_stage.py             # этап tag: конвейер, запись, удаление тегов модели
     query.py                 # эффективные теги и поиск (CLI, сервер, экспорт)
+    clouds.py                # облака тегов: хранение и подсчёт совпадений
     difficulty.py            # формула сложности: чистые функции
     difficulty_stage.py      # признаки из базы, пересчёт, выборки, ручные оценки
     calibrate.py             # ридж-регрессия по оценкам, подбор картинок для оценки
@@ -127,6 +128,7 @@ port = 8765
 - `difficulty` — `image_id`, `score` (0–100), `level` (1–5), `version`, `components` (JSON с вкладом каждой метрики). Миграция v2 добавила отдельные оценки `lines`, `tone`, `subject` (0–100), по которым можно сортировать и фильтровать, и метку `kind` (`drawing` | `photo` | `pixel_art`). Таблица пересчитывается целиком (`gallery difficulty`) без `stage_runs`; в `version` — версия формулы и дата калибровки. Картинки, исключённые из выдачи, не оцениваются.
 - `ratings` — ручные оценки сложности для калибровки: `image_id`, `value` (1 = легко, 2 = средне, 3 = сложно), `rated_at`.
 - `collections`, `collection_items` — пользовательские группы.
+- `tag_clouds` (миграция v3) — облака тегов: `id`, `name` (unique), `tags` (JSON-список имён тегов), `created_at`. В облаке картинки с двумя и более тегами набора, порядок — по числу совпадений.
 - `image_flags` — `favorite`, `hidden`, `drawn` (уже нарисовал), заметка.
 - `embeddings` — `image_id`, `model`, `vector` (BLOB float16) — этап 06.
 
@@ -158,7 +160,7 @@ port = 8765
 - Все записи идут через одно соединение: `PRAGMA data_version` на нём меняется только от чужих коммитов (CLI), тогда снимок строится заново. После правки тегов снимок тоже строится заново.
 - Фильтрация, сортировка и страницы (по 200, `cursor` — смещение) — на сервере. Оценки без значения всегда в конце.
 
-API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/tags?prefix=` (подсказки по всей галерее), `/api/tags/available` (все теги выдачи с теми же параметрами фильтров, что у `/api/images`); `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`; `/api/update`.
+API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/clouds` (параметры `cloud` и `cloud_ranked` у списков); `/api/tags?prefix=` (подсказки по всей галерее), `/api/tags/available` (все теги выдачи с теми же параметрами фильтров, что у `/api/images`); `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`; `/api/update`.
 
 ## Соглашения по реализации
 

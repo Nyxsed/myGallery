@@ -1,4 +1,4 @@
-// Веб-интерфейс anime-gallery: сетка, фильтры, просмотр, калибровка и практика.
+// Веб-интерфейс anime-gallery: сетка, фильтры, облака тегов, просмотр, калибровка и практика.
 // Данные из базы вставляются только как текст (textContent), без innerHTML.
 
 const PAGE = 200;
@@ -7,7 +7,7 @@ const OVERSCAN = 2;
 const CHECKS = ["mono", "favorite", "hide_drawn", "hide_unsuitable", "show_hidden"];
 const RANGES = ["diff", "lines", "tone", "subject"];
 const FILTER_KEYS = [
-  "q", "levels", "kind", "collection", "unlabeled", ...CHECKS,
+  "q", "cloud", "levels", "kind", "collection", "unlabeled", ...CHECKS,
   ...RANGES.flatMap((name) => [`${name}_min`, `${name}_max`]),
 ];
 const CATEGORIES = {
@@ -65,6 +65,7 @@ const state = {
   params: new URLSearchParams(location.search),
   tile: Number(localStorage.getItem("tile")) || 180,
   collections: [],
+  clouds: [],
   selection: new Set(),
   anchor: null,
 };
@@ -216,8 +217,11 @@ function fillTile(tile, item) {
     ["hidden", "⊘", "скрыто"]]
     .filter(([name]) => item.flags[name])
     .map(([, mark, title]) => el("span", { title }, mark));
+  const cloud = activeCloud();
   tile.replaceChildren(
     el("img", { src: item.thumb, alt: "", draggable: false, decoding: "async" }),
+    item.matched && cloud ? el("span", { className: "match", title: "совпало тегов облака" },
+      `${item.matched}/${cloud.tags.length}`) : "",
     item.level ? el("span", { className: `badge l${item.level}` }, String(item.level)) : "",
     el("div", { className: "icons" }, ...flags),
   );
@@ -375,6 +379,7 @@ async function runBatch(button) {
   toast(`Готово: ${result.changed}${removed}`);
   await reloadList({ keepScroll: true });
   loadStats();
+  if (action.startsWith("tag-")) loadClouds();
 }
 
 // ---------- автодополнение тегов ----------
@@ -485,6 +490,7 @@ function attachSuggestions(input, { lastToken = false, browse = false, source = 
         if (browse) load();
       }
     } else if (event.key === "Escape" && !box.hidden) {
+      event.preventDefault(); // иначе вместе со списком закроется и диалог
       event.stopPropagation();
       close();
     }
@@ -576,7 +582,188 @@ function syncControls() {
   $("#order").hidden = sortName() === "random";
   $("#reshuffle").hidden = sortName() !== "random";
   renderCollections();
+  renderClouds();
   renderUnlabeled();
+}
+
+// ---------- облака тегов ----------
+
+const draft = { id: null, tags: [] };
+
+const activeCloud = () => state.clouds.find((c) => String(c.id) === state.params.get("cloud"));
+
+async function loadClouds() {
+  state.clouds = (await api("/api/clouds")).clouds;
+  renderClouds();
+  if (list) refreshTiles(); // подписи «3/5» зависят от числа тегов облака
+}
+
+function renderClouds() {
+  const current = activeCloud();
+  $("#clouds").replaceChildren(...state.clouds.map((c) => el("li", {},
+    el("button", {
+      className: c === current ? "pick active" : "pick",
+      title: c.tags.join(", "),
+      onclick: () => applyFilters({ cloud: c === current ? "" : c.id }),
+    }, `${c.name} (${c.count})`),
+    el("button", { title: "Изменить облако", onclick: () => openCloudDialog(c) }, "✎"),
+    el("button", { title: "Удалить облако", onclick: () => deleteCloud(c) }, "×"))));
+  $("#cloud-note").hidden = !current;
+  $("#cloud-note").textContent = current
+    ? `От 2 тегов из набора, сначала с большим числом совпадений: ${current.tags.join(", ")}` : "";
+}
+
+function renderDraft() {
+  $("#cloud-tags").replaceChildren(...draft.tags.map((name) => el("span", { className: "tag" },
+    el("button", {
+      title: "Убрать из облака",
+      onclick: () => {
+        draft.tags = draft.tags.filter((tag) => tag !== name);
+        renderDraft();
+      },
+    }, `${name} ×`))));
+}
+
+/** Несколько тегов можно ввести через запятую; пробелы внутри имени становятся «_». */
+function addDraftTags(text) {
+  const names = text.toLowerCase().split(",")
+    .map((part) => part.trim().split(/\s+/).join("_")).filter(Boolean);
+  draft.tags = [...new Set([...draft.tags, ...names])];
+  $("#cloud-tag").value = "";
+  renderDraft();
+}
+
+function openCloudDialog(cloud = null) {
+  Object.assign(draft, { id: cloud?.id ?? null, tags: [...(cloud?.tags ?? [])] });
+  $("#cloud-title").textContent = cloud ? "Изменить облако" : "Новое облако";
+  $("#cloud-name").value = cloud?.name ?? "";
+  $("#cloud-tag").value = "";
+  $("#cloud-error").hidden = true;
+  renderDraft();
+  $("#cloud-dialog").showModal();
+}
+
+async function saveCloud() {
+  addDraftTags($("#cloud-tag").value); // набранный, но не подтверждённый тег тоже учитывается
+  const body = { name: $("#cloud-name").value, tags: draft.tags };
+  let id = draft.id;
+  try {
+    if (id === null) id = (await api("/api/clouds", { method: "POST", body })).id;
+    else await api(`/api/clouds/${id}`, { method: "PUT", body });
+  } catch (error) {
+    $("#cloud-error").textContent = error.message; // всплывающее сообщение окно закрыло бы
+    $("#cloud-error").hidden = false;
+    return;
+  }
+  $("#cloud-dialog").close();
+  await loadClouds();
+  applyFilters({ cloud: id, unlabeled: "" });
+}
+
+async function deleteCloud(cloud) {
+  if (!confirm(`Удалить облако «${cloud.name}»? Картинки и теги останутся.`)) return;
+  await api(`/api/clouds/${cloud.id}`, { method: "DELETE" });
+  const active = state.params.get("cloud") === String(cloud.id);
+  await loadClouds();
+  if (active) applyFilters({ cloud: "" });
+}
+
+function bindClouds() {
+  $("#new-cloud").addEventListener("click", () => openCloudDialog());
+  $("#cloud-save").addEventListener("click", saveCloud);
+  $("#cloud-cancel").addEventListener("click", () => $("#cloud-dialog").close());
+  attachSuggestions($("#cloud-tag"), { onPick: addDraftTags });
+}
+
+// ---------- инструменты референса ----------
+
+// Меняется только показ в браузере: файлы не трогаются. Настройки действуют до перезагрузки.
+const reference = { mirror: false, gray: false, grid: 0, tone: 0 };
+const GRID_STEPS = [0, 3, 4, 6, 8]; // клеток по короткой стороне
+const TONE_STEPS = [0, 2, 3, 4, 5];
+const REF_IMAGES = ["#viewer-image", "#practice-image"];
+
+function setReference(changes) {
+  Object.assign(reference, changes);
+  syncReference();
+}
+
+const nextStep = (steps, value) => steps[(steps.indexOf(value) + 1) % steps.length];
+
+const REF_KEYS = {
+  KeyM: () => setReference({ mirror: !reference.mirror }),
+  KeyG: () => setReference({ gray: !reference.gray }),
+  KeyR: () => setReference({ grid: nextStep(GRID_STEPS, reference.grid) }),
+  KeyT: () => setReference({ tone: nextStep(TONE_STEPS, reference.tone) }),
+};
+
+function buildRefTools(box) {
+  const select = (key, steps) => el("select", {
+    onchange: (event) => setReference({ [key]: Number(event.target.value) }),
+  }, ...steps.map((step) => el("option", { value: step }, step ? String(step) : "нет")));
+  const grid = select("grid", GRID_STEPS);
+  const tone = select("tone", TONE_STEPS);
+  const mirror = el("button", { onclick: REF_KEYS.KeyM }, "Отразить (M)");
+  const gray = el("button", { onclick: REF_KEYS.KeyG }, "Ч/Б (G)");
+  box.replaceChildren(mirror, gray,
+    el("label", { title: "Клеток по короткой стороне" }, "Сетка (R) ", grid),
+    el("label", { title: "Чёрно-белая картинка из нескольких тонов" }, "Тонов (T) ", tone));
+  box.sync = () => {
+    mirror.classList.toggle("active", reference.mirror);
+    gray.classList.toggle("active", reference.gray);
+    grid.value = reference.grid;
+    tone.value = reference.tone;
+  };
+}
+
+function drawGrid(image) {
+  const overlay = image.parentElement.querySelector(".grid-overlay");
+  const { naturalWidth: width, naturalHeight: height } = image;
+  overlay.replaceChildren();
+  if (!reference.grid || image.hidden || !image.hasAttribute("src") || !width) return;
+  overlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const step = Math.min(width, height) / reference.grid;
+  const line = (x1, y1, x2, y2) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    Object.entries({ x1, y1, x2, y2 }).forEach(([key, value]) => node.setAttribute(key, value));
+    overlay.append(node);
+  };
+  for (let x = step; x < width - 0.5; x += step) line(x, 0, x, height);
+  for (let y = step; y < height - 0.5; y += step) line(0, y, width, y);
+}
+
+/** Прежняя сетка убирается сразу: новая появится, когда загрузится картинка. */
+function showReference(image, src) {
+  image.parentElement.querySelector(".grid-overlay").replaceChildren();
+  if (src) image.src = src;
+  else image.removeAttribute("src");
+}
+
+function syncReference() {
+  if (reference.tone) {
+    const values = Array.from({ length: reference.tone }, (_, i) => i / (reference.tone - 1));
+    $$("#posterize feComponentTransfer > *")
+      .forEach((node) => node.setAttribute("tableValues", values.join(" ")));
+  }
+  const gray = reference.gray || reference.tone ? "grayscale(1)" : "";
+  const filter = reference.tone ? `${gray} url(#posterize)` : gray;
+  for (const selector of REF_IMAGES) {
+    const image = $(selector);
+    image.style.filter = filter;
+    image.parentElement.classList.toggle("mirrored", reference.mirror);
+    drawGrid(image);
+  }
+  $$(".ref-tools").forEach((box) => box.sync());
+}
+
+function bindReference() {
+  $$(".ref-tools").forEach(buildRefTools);
+  for (const selector of REF_IMAGES) {
+    $(selector).addEventListener("load", (event) => drawGrid(event.target));
+  }
+  // Колесо над панелью не должно масштабировать картинку.
+  $(".ref-tools.floating").addEventListener("wheel", (event) => event.stopPropagation());
+  syncReference();
 }
 
 // ---------- коллекции и статистика ----------
@@ -653,7 +840,9 @@ const viewer = { source: null, index: 0, card: null, back: null, token: 0, dirty
 const zoom = { scale: 1, x: 0, y: 0 };
 
 function applyZoom() {
-  $("#viewer-image").style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+  const layer = $("#viewer-zoom");
+  layer.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+  layer.style.setProperty("--grid-width", `${1 / zoom.scale}px`); // толщина линий не растёт
 }
 
 function resetZoom() {
@@ -704,7 +893,7 @@ async function showAt(index) {
   if (token !== viewer.token || !item) return;
   viewer.card = null;
   resetZoom();
-  $("#viewer-image").src = `/api/images/${item.id}/file`;
+  showReference($("#viewer-image"), `/api/images/${item.id}/file`);
   $("#viewer-position").textContent = `${index + 1} / ${viewer.source.total}`;
   $("#panel").replaceChildren();
   const card = await api(`/api/images/${item.id}`);
@@ -715,13 +904,14 @@ async function showAt(index) {
 
 function closeViewer() {
   $("#viewer").hidden = true;
-  $("#viewer-image").removeAttribute("src");
+  showReference($("#viewer-image"), "");
   viewer.token += 1;
   viewer.card = null;
   if (viewer.dirty) {
     reloadList({ keepScroll: true });
     loadStats();
     loadCollections();
+    loadClouds();
   }
 }
 
@@ -1072,7 +1262,50 @@ async function pollCalibration() {
 
 // ---------- практика ----------
 
-const practice = { ids: [], position: 0, seconds: 0, left: 0, timer: 0, levels: [1, 2], token: 0 };
+const practice = {
+  ids: [], position: 0, seconds: 0, left: 0, timer: 0, levels: [1, 2], theme: "", token: 0,
+};
+const PRACTICE_LIMIT = 500;
+
+// Тема — «любой из тегов». Свои темы заводятся облаками тегов (там нужно от 2 совпадений).
+const THEMES = [
+  ["standing", "Стоя", "standing"],
+  ["sitting", "Сидя и на корточках", "sitting|kneeling|squatting|wariza|seiza|indian_style"],
+  ["lying", "Лёжа", "lying|on_back|on_stomach|on_side"],
+  ["motion", "Движение", "running|jumping|walking|fighting_stance|dancing|flying"],
+  ["angles", "Ракурсы", "from_above|from_below|from_behind|from_side|dutch_angle|foreshortening"],
+  ["hands", "Руки и жесты", "v|pointing|waving|thumbs_up|clenched_hand|outstretched_arm|"
+    + "outstretched_hand|hands_on_own_hips|crossed_arms|own_hands_together|heart_hands"],
+  ["faces", "Эмоции", "angry|crying|surprised|laughing|embarrassed|pout|frown"],
+  ["portrait", "Портреты", "portrait|close-up"],
+  ["full", "Фигура в полный рост", "full_body"],
+  ["clothes", "Одежда", "school_uniform|dress|japanese_clothes|armor|hoodie|jacket|maid"],
+  ["chibi", "Чиби", "chibi"],
+];
+
+function renderThemes() {
+  const option = ([value, label]) => el("option", { value }, label);
+  const own = state.clouds.map((c) => [`cloud:${c.id}`, c.name]);
+  $("#practice-theme").replaceChildren(...[
+    option(["", "любая"]),
+    el("optgroup", { label: "Темы" }, ...THEMES.map(option)),
+    own.length ? el("optgroup", { label: "Мои облака" }, ...own.map(option)) : null,
+  ].filter(Boolean));
+  const known = [...THEMES, ...own].some(([value]) => value === practice.theme);
+  if (!known) practice.theme = ""; // облако удалено или тема переименована
+  $("#practice-theme").value = practice.theme;
+}
+
+function applyTheme(params) {
+  if (practice.theme.startsWith("cloud:")) {
+    params.set("cloud", practice.theme.slice("cloud:".length));
+  } else {
+    const tags = THEMES.find(([value]) => value === practice.theme)?.[2];
+    if (tags) params.set("q", [params.get("q"), tags].filter(Boolean).join(" "));
+  }
+  // В практике порядок всегда случайный, а не по числу совпадений с облаком.
+  if (params.has("cloud")) params.set("cloud_ranked", "0");
+}
 
 function practiceParams() {
   const params = filterParams();
@@ -1083,6 +1316,7 @@ function practiceParams() {
   params.delete("show_hidden");
   params.set("sort", "random");
   params.set("seed", Math.floor(Math.random() * 1e9));
+  applyTheme(params);
   return params;
 }
 
@@ -1095,18 +1329,22 @@ async function openPractice() {
     loadPractice();
   });
   $("#practice-timer").value = practice.seconds;
+  await loadClouds();
+  renderThemes();
   await loadPractice();
 }
 
 function savePractice() {
   localStorage.setItem("practice",
-    JSON.stringify({ levels: practice.levels, seconds: practice.seconds }));
+    JSON.stringify({
+      levels: practice.levels, seconds: practice.seconds, theme: practice.theme,
+    }));
 }
 
 async function loadPractice() {
   practice.token += 1;
   const token = practice.token;
-  const data = await api(`/api/image-ids?${practiceParams()}&start=0&end=500`);
+  const data = await api(`/api/image-ids?${practiceParams()}&start=0&end=${PRACTICE_LIMIT}`);
   if (token !== practice.token) return;
   practice.ids = data.ids;
   practice.position = 0;
@@ -1117,9 +1355,11 @@ function showPractice() {
   const id = practice.ids[practice.position];
   $("#practice-empty").hidden = Boolean(id);
   $("#practice-image").hidden = !id;
-  if (id) $("#practice-image").src = `/api/images/${id}/file`;
+  showReference($("#practice-image"), id ? `/api/images/${id}/file` : "");
+  const found = practice.ids.length;
+  const count = found < PRACTICE_LIMIT ? found : `${PRACTICE_LIMIT}+`;
   $("#practice-info").textContent = id
-    ? "Действуют и фильтры галереи (теги, переключатели, коллекция)" : "";
+    ? `В подборке: ${count}. Действуют и фильтры галереи` : "";
   startTimer(Boolean(id));
 }
 
@@ -1196,6 +1436,7 @@ const KEYS = {
     KeyF: () => toggleFlag("favorite"),
     KeyD: () => toggleFlag("drawn"),
     KeyH: () => toggleFlag("hidden"),
+    ...REF_KEYS,
     Escape: closeViewer,
   },
   calibrate: {
@@ -1210,12 +1451,14 @@ const KEYS = {
     KeyD: () => practiceAction("drawn"),
     ArrowRight: () => practiceAction("skip"),
     Digit3: () => practiceAction("hard"), Numpad3: () => practiceAction("hard"),
+    ...REF_KEYS,
     Escape: () => setMode("gallery"),
   },
   gallery: { Escape: clearSelection },
 };
 
 function onKey(event) {
+  if ($("#cloud-dialog").open) return; // в диалоге работают только его клавиши
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.code !== "ArrowRight"
       && event.code !== "ArrowLeft") return;
   if (isTyping(event.target)) {
@@ -1272,7 +1515,8 @@ async function pollUpdate() {
   update.running = false;
   if (data.state === "error") toast(`Обновление: ${data.error}`, true);
   else toast(updateSummary(data));
-  await Promise.all([reloadList({ keepScroll: true }), loadCollections(), loadStats()]);
+  await Promise.all(
+    [reloadList({ keepScroll: true }), loadCollections(), loadClouds(), loadStats()]);
 }
 
 async function startUpdate() {
@@ -1377,6 +1621,11 @@ function bindOverlays() {
   $("#calibrate-run").addEventListener("click", runCalibration);
   $$("[data-practice]").forEach((b) => b.addEventListener("click",
     () => practiceAction(b.dataset.practice)));
+  $("#practice-theme").addEventListener("change", (event) => {
+    practice.theme = event.target.value;
+    savePractice();
+    loadPractice();
+  });
   $("#practice-timer").addEventListener("change", (event) => {
     practice.seconds = Number(event.target.value);
     savePractice();
@@ -1396,10 +1645,12 @@ async function start() {
   bindFilters();
   bindGrid();
   bindOverlays();
+  bindClouds();
+  bindReference();
   syncControls();
   $("#update").addEventListener("click", startUpdate);
   pollUpdate();
-  await Promise.all([reloadList(), loadCollections(), loadStats()]);
+  await Promise.all([reloadList(), loadCollections(), loadClouds(), loadStats()]);
   if (currentMode() !== "gallery") setMode(currentMode());
 }
 

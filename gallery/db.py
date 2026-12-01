@@ -148,8 +148,20 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Облака тегов; tags — JSON-список имён в порядке ввода."""
+    conn.execute(
+        """CREATE TABLE tag_clouds (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            tags TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+
 # Старые миграции не меняются: новое изменение схемы — новая функция в конце списка.
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_v1, _migrate_v2]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_v1, _migrate_v2, _migrate_v3]
 
 
 def utcnow() -> str:
