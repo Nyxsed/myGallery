@@ -1,4 +1,4 @@
-# CLAUDE.md — anime-gallery
+# CLAUDE.md — myGallery
 
 Локальный каталог ~20k аниме-картинок: инкрементальное сканирование, автотеги, оценка сложности для рисования, веб-просмотр.
 Архитектура, схема БД, конфиг и логика инкрементального обновления — в `docs/ARCHITECTURE.md`. **Прочитай его перед началом любой задачи.**
@@ -11,7 +11,7 @@
 - Python 3.12 через `uv`. Запуск: `uv run gallery ...`, тесты: `uv run pytest`, линт: `uv run ruff check .` и `uv run ruff format .`.
 - GPU RTX 2070 SUPER, 8 GB VRAM; RAM 32 GB; CPU 6 ядер / 12 потоков.
 - **Диск C: почти заполнен.** Модели, кэши (`HF_HOME`, `UV_CACHE_DIR`, pip), данные, временные файлы — только на D: или E:. Если инструмент по умолчанию пишет в `%USERPROFILE%` или `%TEMP%`, перенастрой его или предупреди меня.
-- Проект: `E:\projects\Python\anime_gallery`. Картинки: `F:\img`. Данные: `data_dir` из `config.toml` (по умолчанию `E:\projects\Python\anime_gallery\data`). Модели: `models_dir` (по умолчанию `D:\AI\anime-gallery-models`).
+- Проект: `E:\projects\Python\myGallery`. Картинки: `F:\img`. Данные: `data_dir` из `config.toml` (по умолчанию `E:\projects\Python\myGallery\data`). Модели: `models_dir` (по умолчанию `D:\AI\myGallery-models`).
 
 ## Неприкосновенное
 

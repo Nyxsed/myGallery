@@ -136,7 +136,7 @@ def create_app(config: Config, warm_up: bool = False) -> FastAPI:
         yield
         library.close()
 
-    app = FastAPI(title="anime-gallery", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="myGallery", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.library, app.state.job, app.state.updates = library, job, updates
     _add_protection(app)
     _add_errors(app)

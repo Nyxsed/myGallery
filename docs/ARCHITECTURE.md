@@ -1,4 +1,4 @@
-# Архитектура anime-gallery
+# Архитектура myGallery
 
 Что строим и как устроено. Правила работы агента — в `CLAUDE.md` в корне проекта. Если решение меняет что-то описанное здесь (схема, структура, конфиг, логика обновления), обнови этот файл и `docs/DECISIONS.md`.
 
@@ -17,15 +17,15 @@
 
 ## Расположение
 
-- Проект: `E:\projects\Python\anime_gallery`.
+- Проект: `E:\projects\Python\myGallery`.
 - Картинки: `F:\img` (корень коллекции, задаётся в конфиге; корней может быть несколько).
-- Данные: `E:\projects\Python\anime_gallery\data` (`data_dir` из конфига, не в git).
-- Модели: `D:\AI\anime-gallery-models` (`models_dir` из конфига).
+- Данные: `E:\projects\Python\myGallery\data` (`data_dir` из конфига, не в git).
+- Модели: `D:\AI\myGallery-models` (`models_dir` из конфига).
 
 ## Архитектура
 
 ```
-E:\projects\Python\anime_gallery\
+E:\projects\Python\myGallery\
   pyproject.toml
   config.example.toml        # в git
   config.toml                # локальный, не в git
@@ -70,7 +70,7 @@ E:\projects\Python\anime_gallery\
   data\                      # data_dir, не в git
 ```
 
-Каталог данных (`data_dir` из конфига, по умолчанию `E:\projects\Python\anime_gallery\data`):
+Каталог данных (`data_dir` из конфига, по умолчанию `E:\projects\Python\myGallery\data`):
 ```
 gallery.sqlite
 thumbs\ab\abcdef....webp     # превью по хешу содержимого, 2 уровня
@@ -85,13 +85,13 @@ difficulty_weights.json      # действующие веса после кал
 difficulty_weights_<дата>.json  # копии всех сохранённых калибровок
 ```
 
-Каталог моделей (`models_dir` из конфига, по умолчанию `D:\AI\anime-gallery-models`): по папке на модель с `model.onnx` и `selected_tags.csv`.
+Каталог моделей (`models_dir` из конфига, по умолчанию `D:\AI\myGallery-models`): по папке на модель с `model.onnx` и `selected_tags.csv`.
 
 ## Конфиг (`config.toml`)
 
 ```toml
-data_dir = "E:/projects/Python/anime_gallery/data"
-models_dir = "D:/AI/anime-gallery-models"
+data_dir = "E:/projects/Python/myGallery/data"
+models_dir = "D:/AI/myGallery-models"
 roots = ["F:/img"]
 extensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"]
 exclude_globs = ["**/.thumbnails/**", "**/@eaDir/**"]

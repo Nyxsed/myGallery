@@ -2,78 +2,20 @@ version = 1
 revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
-    "sys_platform != 'win32' and extra != 'extra-13-anime-gallery-cpu' and extra != 'extra-13-anime-gallery-dml' and extra == 'extra-13-anime-gallery-gpu'",
-    "sys_platform == 'win32' and extra != 'extra-13-anime-gallery-cpu' and extra != 'extra-13-anime-gallery-dml' and extra == 'extra-13-anime-gallery-gpu'",
-    "extra != 'extra-13-anime-gallery-cpu' and extra == 'extra-13-anime-gallery-dml' and extra != 'extra-13-anime-gallery-gpu'",
-    "extra == 'extra-13-anime-gallery-cpu' and extra != 'extra-13-anime-gallery-dml' and extra != 'extra-13-anime-gallery-gpu'",
-    "extra != 'extra-13-anime-gallery-cpu' and extra != 'extra-13-anime-gallery-dml' and extra != 'extra-13-anime-gallery-gpu'",
+    "sys_platform != 'win32' and extra != 'extra-9-mygallery-cpu' and extra != 'extra-9-mygallery-dml' and extra == 'extra-9-mygallery-gpu'",
+    "sys_platform == 'win32' and extra != 'extra-9-mygallery-cpu' and extra != 'extra-9-mygallery-dml' and extra == 'extra-9-mygallery-gpu'",
+    "extra != 'extra-9-mygallery-cpu' and extra == 'extra-9-mygallery-dml' and extra != 'extra-9-mygallery-gpu'",
+    "extra == 'extra-9-mygallery-cpu' and extra != 'extra-9-mygallery-dml' and extra != 'extra-9-mygallery-gpu'",
+    "extra != 'extra-9-mygallery-cpu' and extra != 'extra-9-mygallery-dml' and extra != 'extra-9-mygallery-gpu'",
 ]
 required-markers = [
     "platform_machine == 'AMD64' and sys_platform == 'win32'",
 ]
 conflicts = [[
-    { package = "anime-gallery", extra = "cpu" },
-    { package = "anime-gallery", extra = "dml" },
-    { package = "anime-gallery", extra = "gpu" },
+    { package = "mygallery", extra = "cpu" },
+    { package = "mygallery", extra = "dml" },
+    { package = "mygallery", extra = "gpu" },
 ]]
-
-[[package]]
-name = "anime-gallery"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "fastapi" },
-    { name = "numpy" },
-    { name = "opencv-contrib-python-headless" },
-    { name = "pillow" },
-    { name = "tqdm" },
-    { name = "uvicorn" },
-]
-
-[package.optional-dependencies]
-cpu = [
-    { name = "huggingface-hub" },
-    { name = "onnxruntime" },
-]
-dml = [
-    { name = "huggingface-hub" },
-    { name = "onnxruntime-directml" },
-]
-gpu = [
-    { name = "huggingface-hub" },
-    { name = "onnxruntime-gpu", extra = ["cuda", "cudnn"], marker = "extra == 'extra-13-anime-gallery-gpu' or (extra == 'extra-13-anime-gallery-cpu' and extra == 'extra-13-anime-gallery-dml')" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "httpx" },
-    { name = "pytest" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "huggingface-hub", marker = "extra == 'cpu'", specifier = ">=1.0" },
-    { name = "huggingface-hub", marker = "extra == 'dml'", specifier = ">=1.0" },
-    { name = "huggingface-hub", marker = "extra == 'gpu'", specifier = ">=1.0" },
-    { name = "numpy", specifier = ">=2.0" },
-    { name = "onnxruntime", marker = "extra == 'cpu'", specifier = ">=1.24" },
-    { name = "onnxruntime-directml", marker = "extra == 'dml'", specifier = ">=1.24" },
-    { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "extra == 'gpu'", specifier = ">=1.27" },
-    { name = "opencv-contrib-python-headless", specifier = ">=4.10" },
-    { name = "pillow", specifier = ">=11.3" },
-    { name = "tqdm", specifier = ">=4.66" },
-    { name = "uvicorn", specifier = ">=0.30" },
-]
-provides-extras = ["gpu", "dml", "cpu"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.8" },
-]
 
 [[package]]
 name = "annotated-doc"
@@ -317,6 +259,64 @@ wheels = [
 ]
 
 [[package]]
+name = "mygallery"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "fastapi" },
+    { name = "numpy" },
+    { name = "opencv-contrib-python-headless" },
+    { name = "pillow" },
+    { name = "tqdm" },
+    { name = "uvicorn" },
+]
+
+[package.optional-dependencies]
+cpu = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime" },
+]
+dml = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime-directml" },
+]
+gpu = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime-gpu", extra = ["cuda", "cudnn"], marker = "extra == 'extra-9-mygallery-gpu' or (extra == 'extra-9-mygallery-cpu' and extra == 'extra-9-mygallery-dml')" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "httpx" },
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "huggingface-hub", marker = "extra == 'cpu'", specifier = ">=1.0" },
+    { name = "huggingface-hub", marker = "extra == 'dml'", specifier = ">=1.0" },
+    { name = "huggingface-hub", marker = "extra == 'gpu'", specifier = ">=1.0" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "onnxruntime", marker = "extra == 'cpu'", specifier = ">=1.24" },
+    { name = "onnxruntime-directml", marker = "extra == 'dml'", specifier = ">=1.24" },
+    { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "extra == 'gpu'", specifier = ">=1.27" },
+    { name = "opencv-contrib-python-headless", specifier = ">=4.10" },
+    { name = "pillow", specifier = ">=11.3" },
+    { name = "tqdm", specifier = ">=4.66" },
+    { name = "uvicorn", specifier = ">=0.30" },
+]
+provides-extras = ["gpu", "dml", "cpu"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.8" },
+]
+
+[[package]]
 name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
@@ -394,8 +394,8 @@ name = "nvidia-cudnn-cu13"
 version = "9.28.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", version = "13.10.0.20", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'win32' or extra == 'extra-13-anime-gallery-dml') and extra == 'extra-13-anime-gallery-gpu' or extra == 'extra-13-anime-gallery-cpu' and (extra == 'extra-13-anime-gallery-dml' or extra == 'extra-13-anime-gallery-gpu')" },
-    { name = "nvidia-cublas", version = "13.10.1.6", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'win32' or extra == 'extra-13-anime-gallery-dml') and extra == 'extra-13-anime-gallery-gpu' or extra == 'extra-13-anime-gallery-cpu' and (extra == 'extra-13-anime-gallery-dml' or extra == 'extra-13-anime-gallery-gpu')" },
+    { name = "nvidia-cublas", version = "13.10.0.20", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'win32' or extra == 'extra-9-mygallery-dml') and extra == 'extra-9-mygallery-gpu' or extra == 'extra-9-mygallery-cpu' and (extra == 'extra-9-mygallery-dml' or extra == 'extra-9-mygallery-gpu')" },
+    { name = "nvidia-cublas", version = "13.10.1.6", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'win32' or extra == 'extra-9-mygallery-dml') and extra == 'extra-9-mygallery-gpu' or extra == 'extra-9-mygallery-cpu' and (extra == 'extra-9-mygallery-dml' or extra == 'extra-9-mygallery-gpu')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/08/b2/e50ec98e7d746d194aafab84dfb5a49b29ba1934441ddc613833ea0bdac7/nvidia_cudnn_cu13-9.28.1.4-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:759b6a4919951ed8ec603dec97b96f6a6396c8269b95b3d345526e2471fb433d", size = 597008823, upload-time = "2026-11-06T21:49:26.555Z" },

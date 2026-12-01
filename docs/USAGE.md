@@ -116,13 +116,13 @@ uv run gallery update
 Слежения за папками (`watch`) нет. Вместо него `update` можно повесить на Планировщик заданий Windows — каждый день в 20:00, а если компьютер был выключен, то при следующей возможности:
 
 ```powershell
-Register-ScheduledTask -TaskName "anime-gallery update" -Action (New-ScheduledTaskAction -Execute "E:\projects\Python\anime_gallery\.venv\Scripts\gallery.exe" -Argument "update" -WorkingDirectory "E:\projects\Python\anime_gallery") -Trigger (New-ScheduledTaskTrigger -Daily -At 20:00) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)
+Register-ScheduledTask -TaskName "myGallery update" -Action (New-ScheduledTaskAction -Execute "E:\projects\Python\myGallery\.venv\Scripts\gallery.exe" -Argument "update" -WorkingDirectory "E:\projects\Python\myGallery") -Trigger (New-ScheduledTaskTrigger -Daily -At 20:00) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)
 ```
 
 Убрать задание:
 
 ```powershell
-Unregister-ScheduledTask -TaskName "anime-gallery update" -Confirm:$false
+Unregister-ScheduledTask -TaskName "myGallery update" -Confirm:$false
 ```
 
 Эти две команды не проверялись запуском. Итоги смотри в `data\logs\gallery.log`. Задание будет делать копию базы каждый день, поэтому 10 копий — это около 10 дней истории.
