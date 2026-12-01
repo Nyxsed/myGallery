@@ -116,7 +116,7 @@ def test_migration_from_v2_keeps_data(tmp_path, monkeypatch):
         old.execute("INSERT INTO collections (name, created_at) VALUES ('c', 'now')")
         old.close()
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     assert conn.execute("SELECT name FROM collections").fetchone()[0] == "c"
     assert clouds.create(conn, "n", ["a", "b"]) == 1
     with pytest.raises(sqlite3.IntegrityError):

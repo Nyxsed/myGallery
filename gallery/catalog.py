@@ -5,6 +5,7 @@
 """
 
 import sqlite3
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -15,7 +16,9 @@ from gallery.phash import hamming
 from gallery.walk import join_path
 
 SCORE_NAMES = ("difficulty", *AXES)
-SORTS = (*SCORE_NAMES, "mtime", "added", "name", "size", "random")
+# stars и taste берут значения извне: они не входят в снимок (см. sort_items).
+VALUE_SORTS = ("stars", "taste")
+SORTS = (*SCORE_NAMES, *VALUE_SORTS, "mtime", "added", "name", "size", "random")
 MONO_TAGS = "monochrome|greyscale"
 COMIC_TAGS = "comic|4koma"
 SIMILAR_DISTANCE = 20  # у случайной пары расстояние pHash около 32
@@ -50,7 +53,7 @@ class Filters:
     ranges: tuple[tuple[str, float, float], ...] = ()  # (оценка, от, до)
     kind: str = ""
     mono: bool = False
-    favorite: bool = False
+    stars: str = ""  # "none" — без оценки, "1"…"5" — не меньше стольких звёзд
     hide_drawn: bool = False
     show_hidden: bool = False
     hide_unsuitable: bool = False
@@ -58,11 +61,12 @@ class Filters:
     unlabeled: bool = False  # категория «Неразмеченные» вместо обычной галереи
     cloud: int | None = None  # облако тегов; отбор делает rank_by_matches
     cloud_ranked: bool = True  # False — только отбор, порядок задаёт сортировка
+    suggest: int | None = None  # предложения в эту коллекцию; отбор делает library.py
 
 
 @dataclass(frozen=True)
 class Flags:
-    favorite: bool = False
+    stars: int = 0  # «насколько нравится», 1–5; 0 — без оценки
     hidden: bool = False
     drawn: bool = False
     note: str = ""
@@ -146,7 +150,7 @@ def load_flags(conn: sqlite3.Connection) -> dict[int, Flags]:
     rows = conn.execute("SELECT * FROM image_flags")
     return {
         row["image_id"]: Flags(
-            bool(row["favorite"]), bool(row["hidden"]), bool(row["drawn"]), row["note"] or ""
+            row["stars"], bool(row["hidden"]), bool(row["drawn"]), row["note"] or ""
         )
         for row in rows
     }
@@ -165,7 +169,7 @@ def select(
     if filters.hide_unsuitable:
         ids -= snapshot.comic
     if filters.collection is not None:
-        ids &= _collection_ids(conn, filters.collection)
+        ids &= collection_ids(conn, filters.collection)
     flags = load_flags(conn)
     folder = filters.folder.replace("\\", "/").strip("/").lower()
     return [
@@ -188,7 +192,7 @@ def _term_ids(
     return snapshot.terms[positive]
 
 
-def _collection_ids(conn: sqlite3.Connection, collection: int) -> set[int]:
+def collection_ids(conn: sqlite3.Connection, collection: int) -> set[int]:
     rows = conn.execute(
         "SELECT image_id FROM collection_items WHERE collection_id = ?", (collection,)
     )
@@ -198,7 +202,10 @@ def _collection_ids(conn: sqlite3.Connection, collection: int) -> set[int]:
 def _flags_pass(flags: Flags, filters: Filters) -> bool:
     if flags.hidden and not filters.show_hidden:
         return False
-    if filters.favorite and not flags.favorite:
+    if filters.stars == "none":
+        if flags.stars:
+            return False
+    elif filters.stars and flags.stars < int(filters.stars):
         return False
     return not (filters.hide_drawn and flags.drawn)
 
@@ -223,20 +230,59 @@ def shuffle_key(image_id: int, seed: int) -> int:
     return value ^ (value >> 31)
 
 
-def sort_items(items: list[Item], sort: str, descending: bool = False, seed: int = 0) -> list[Item]:
-    """Порядок полностью определён (при равенстве — по id). Неоценённые всегда в конце."""
+def sort_items(
+    items: list[Item],
+    sort: str,
+    descending: bool = False,
+    seed: int = 0,
+    values: Mapping[int, float] | None = None,
+    tiebreak: Mapping[int, float] | None = None,
+) -> list[Item]:
+    """Порядок полностью определён (при равенстве — по id). Неоценённые всегда в конце.
+
+    values — значения для сортировок из VALUE_SORTS: image_id → число.
+    tiebreak — вторичный ключ: при равенстве главного сначала картинки с большим значением
+    (например, «может понравиться»); без него равные идут по id.
+    """
+    ties = _tie_keys(items, tiebreak)
+    if tiebreak is not None and descending:
+        ties = {image_id: -rank for image_id, rank in ties.items()}  # список развернётся
+    if sort in VALUE_SORTS:
+        found = values or {}
+        return _by_value(items, lambda item: found.get(item.id), descending, ties, tiebreak)
     if sort == "random":
         return sorted(items, key=lambda item: shuffle_key(item.id, seed))
     if sort in SCORE_NAMES:
-        rated = [item for item in items if sort in item.scores]
-        rest = sorted((i for i in items if sort not in i.scores), key=lambda item: item.id)
-        rated.sort(key=lambda item: (item.scores[sort], item.id), reverse=descending)
-        return rated + rest
+        return _by_value(items, lambda item: item.scores.get(sort), descending, ties, tiebreak)
     attribute = {"mtime": "mtime_ns", "added": "added", "name": "name", "size": "size"}[sort]
-    return sorted(items, key=lambda i: (getattr(i, attribute), i.id), reverse=descending)
+    return sorted(items, key=lambda i: (getattr(i, attribute), ties[i.id]), reverse=descending)
 
 
-def rank_by_matches(items: list[Item], matches: dict[int, int], ranked: bool) -> list[Item]:
+def _tie_keys(items: list[Item], tiebreak: Mapping[int, float] | None) -> dict[int, int]:
+    """Ключ для равных значений: id или место в порядке «больше tiebreak — раньше»."""
+    if tiebreak is None:
+        return {item.id: item.id for item in items}
+    order = sorted(items, key=lambda item: (-tiebreak.get(item.id, float("-inf")), item.id))
+    return {item.id: position for position, item in enumerate(order)}
+
+
+def _by_value(
+    items: list[Item],
+    value: Callable[[Item], float | None],
+    descending: bool,
+    ties: Mapping[int, int],
+    tiebreak: Mapping[int, float] | None = None,
+) -> list[Item]:
+    rated = [item for item in items if value(item) is not None]
+    rest = [item for item in items if value(item) is None]
+    rated.sort(key=lambda item: (value(item), ties[item.id]), reverse=descending)
+    # Неоценённые идут после всех; их порядок не разворачивается вместе со списком.
+    order = _tie_keys(rest, tiebreak) if tiebreak is not None else ties
+    rest.sort(key=lambda item: order[item.id])
+    return rated + rest
+
+
+def rank_by_matches(items: list[Item], matches: Mapping[int, float], ranked: bool) -> list[Item]:
     """Оставляет картинки из matches; ranked — сначала с большим числом совпадений.
 
     Сортировка устойчивая: при равном числе совпадений прежний порядок сохраняется.

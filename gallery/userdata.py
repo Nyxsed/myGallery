@@ -15,7 +15,8 @@ RATING_NAMES = ("general", "sensitive", "questionable", "explicit")
 MAX_TAG_LENGTH = 100
 MAX_NAME_LENGTH = 100
 MAX_NOTE_LENGTH = 4000
-FLAG_NAMES = ("favorite", "hidden", "drawn")
+FLAG_NAMES = ("hidden", "drawn")
+MAX_STARS = 5
 
 
 class InvalidInput(ValueError):
@@ -107,26 +108,49 @@ def blocked_tags(conn: sqlite3.Connection, image_id: int) -> list[str]:
     return [row[0] for row in rows]
 
 
-def set_flags(conn: sqlite3.Connection, image_id: int, changes: dict[str, bool | str]) -> None:
-    """Меняет только переданные поля. Строка без единой отметки удаляется."""
+def set_flags(
+    conn: sqlite3.Connection, image_id: int, changes: dict[str, bool | int | str]
+) -> None:
+    """Меняет только переданные поля: stars (0 — без оценки), hidden, drawn, note.
+
+    Строка без единой отметки удаляется.
+    """
     row = conn.execute("SELECT * FROM image_flags WHERE image_id = ?", (image_id,)).fetchone()
-    values: dict[str, bool | str] = {name: bool(row[name]) if row else False for name in FLAG_NAMES}
+    values: dict[str, bool | int | str] = {
+        name: bool(row[name]) if row else False for name in FLAG_NAMES
+    }
     values["note"] = (row["note"] or "") if row else ""
+    values["stars"] = row["stars"] if row else 0
     for name, value in changes.items():
         if name not in values:
             raise InvalidInput(f"неизвестный флаг: {name}")
-        values[name] = _note(value) if name == "note" else bool(value)
+        values[name] = _flag_value(name, value)
     if not any(values.values()):
         conn.execute("DELETE FROM image_flags WHERE image_id = ?", (image_id,))
         return
     conn.execute(
-        """INSERT OR REPLACE INTO image_flags (image_id, favorite, hidden, drawn, note)
+        """INSERT OR REPLACE INTO image_flags (image_id, stars, hidden, drawn, note)
            VALUES (?, ?, ?, ?, ?)""",
-        (image_id, *(int(values[n]) for n in FLAG_NAMES), values["note"] or None),
+        (
+            image_id,
+            values["stars"],
+            *(int(values[n]) for n in FLAG_NAMES),
+            values["note"] or None,
+        ),
     )
 
 
-def _note(value: bool | str) -> str:
+def _flag_value(name: str, value: bool | int | str) -> bool | int | str:
+    if name == "note":
+        return _note(value)
+    if name != "stars":
+        return bool(value)
+    if not isinstance(value, int) or not 0 <= value <= MAX_STARS:
+        raise InvalidInput(f"звёзды: целое число от 0 до {MAX_STARS}")
+    return int(value)
+
+
+def _note(value: bool | int | str) -> str:
     text = str(value).strip()
     if len(text) > MAX_NOTE_LENGTH:
         raise InvalidInput(f"заметка: не больше {MAX_NOTE_LENGTH} символов")

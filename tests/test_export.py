@@ -100,13 +100,13 @@ def test_restricted_and_untagged_never_exported(conn, config, tagged, tmp_path):
 def test_xmp_is_valid_and_has_rating(conn, config, tagged, tmp_path):
     manual(conn, "manual_tags", tagged["noisy"], 'a<b>&"c\x01', "manual")
     store_rating(conn, tagged["noisy"], 2)
-    userdata.set_flags(conn, tagged["sketch"], {"favorite": True})
+    userdata.set_flags(conn, tagged["sketch"], {"stars": 5})
     out = tmp_path / "out"
     run(conn, config, "xmp", out=out)
     assert subjects(out / "sketch.png.xmp") == ["1girl", "long hair", "мой тег"]
     assert subjects(out / "sub" / "noisy.jpg.xmp") == ["smile", 'a<b>&"c']
     assert rating_of(out / "sketch.png.xmp") == "5"
-    assert rating_of(out / "sub" / "noisy.jpg.xmp") == "2"
+    assert rating_of(out / "sub" / "noisy.jpg.xmp") is None  # сложность не пишется
     assert rating_of(out / "Картинка с пробелом.png.xmp") is None
     assert (out / "sketch.png.xmp").read_bytes().startswith(b"<?xpacket begin=")
 

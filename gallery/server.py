@@ -16,10 +16,21 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from gallery import card, catalog, clouds, query, stages, userdata
+from gallery import (
+    card,
+    catalog,
+    clouds,
+    query,
+    related,
+    remove,
+    smart,
+    stages,
+    taste,
+    userdata,
+)
 from gallery.calibrate import suggest
 from gallery.config import Config
 from gallery.db import connect
@@ -67,8 +78,14 @@ class RatingBody(BaseModel):
     value: Literal[1, 2, 3] | None
 
 
+Stars = Annotated[int, Field(ge=0, le=userdata.MAX_STARS)]
+StarsFilter = Literal["", "none", "1", "2", "3", "4", "5"]
+PROFILE_ROWS = 60  # столько тегов и персонажей показывает «Мой вкус»
+REASONS = 5
+
+
 class FlagsBody(BaseModel):
-    favorite: bool | None = None
+    stars: Stars | None = None
     hidden: bool | None = None
     drawn: bool | None = None
     note: str | None = None
@@ -88,13 +105,18 @@ class BatchCollectionBody(BaseModel):
 
 class BatchFlagsBody(BaseModel):
     ids: Ids
-    favorite: bool | None = None
+    stars: Stars | None = None
     hidden: bool | None = None
     drawn: bool | None = None
 
 
 class NameBody(BaseModel):
     name: str
+
+
+class SmartBody(BaseModel):
+    name: str
+    params: dict[str, str]
 
 
 class CloudBody(BaseModel):
@@ -122,6 +144,8 @@ def create_app(config: Config, warm_up: bool = False) -> FastAPI:
     _add_edit_routes(app, library)
     _add_collection_routes(app, library)
     _add_cloud_routes(app, library)
+    _add_smart_routes(app, library)
+    _add_discovery_routes(app, library)
     _add_calibration_routes(app, library, job)
     _add_update_routes(app, updates)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
@@ -178,7 +202,7 @@ def parse_filters(
     subject_max: float | None = None,
     kind: Literal["", "drawing", "photo", "pixel_art"] = "",
     mono: bool = False,
-    favorite: bool = False,
+    stars: StarsFilter = "",
     hide_drawn: bool = False,
     show_hidden: bool = False,
     hide_unsuitable: bool = False,
@@ -186,6 +210,7 @@ def parse_filters(
     unlabeled: bool = False,
     cloud: int | None = None,
     cloud_ranked: bool = True,
+    suggest: int | None = None,
 ) -> catalog.Filters:
     bounds = {
         "difficulty": (diff_min, diff_max),
@@ -204,7 +229,7 @@ def parse_filters(
         ),
         kind=kind,
         mono=mono,
-        favorite=favorite,
+        stars=stars,
         hide_drawn=hide_drawn,
         show_hidden=show_hidden,
         hide_unsuitable=hide_unsuitable,
@@ -212,6 +237,7 @@ def parse_filters(
         unlabeled=unlabeled,
         cloud=cloud,
         cloud_ranked=cloud_ranked,
+        suggest=suggest,
     )
 
 
@@ -231,15 +257,47 @@ def _levels(text: str, low: int | None, high: int | None) -> frozenset[int]:
 FiltersParam = Annotated[catalog.Filters, Depends(parse_filters)]
 
 
+class SavedFilters(BaseModel):
+    """Что может храниться в умной коллекции: фильтры и сортировка, как в адресе страницы."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    q: str = Field("", max_length=2000)
+    levels: str = ""
+    diff_min: float | None = None
+    diff_max: float | None = None
+    lines_min: float | None = None
+    lines_max: float | None = None
+    tone_min: float | None = None
+    tone_max: float | None = None
+    subject_min: float | None = None
+    subject_max: float | None = None
+    kind: Literal["", "drawing", "photo", "pixel_art"] = ""
+    mono: bool = False
+    stars: StarsFilter = ""
+    hide_drawn: bool = False
+    show_hidden: bool = False
+    hide_unsuitable: bool = False
+    collection: int | None = None
+    cloud: int | None = None
+    sort: Literal[catalog.SORTS] | None = None
+    order: Literal["asc", "desc"] | None = None
+    seed: int | None = None
+
+
+def _thumb_url(item: catalog.Item) -> str:
+    return f"/thumbs/{item.id}?v={item.sha256[:12]}"
+
+
 def _brief(item: catalog.Item, flags: catalog.Flags) -> dict:
     return {
         "id": item.id,
-        "thumb": f"/thumbs/{item.id}?v={item.sha256[:12]}",
+        "thumb": _thumb_url(item),
         "w": item.width,
         "h": item.height,
         "difficulty": item.scores.get("difficulty"),
         "level": item.level,
-        "flags": {"favorite": flags.favorite, "hidden": flags.hidden, "drawn": flags.drawn},
+        "flags": {"stars": flags.stars, "hidden": flags.hidden, "drawn": flags.drawn},
     }
 
 
@@ -264,10 +322,11 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
         sort: Literal[catalog.SORTS] = "added",
         order: Literal["asc", "desc"] = "asc",
         seed: int = 0,
+        then: Literal["taste"] | None = None,
         cursor: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=PAGE_SIZE)] = PAGE_SIZE,
     ) -> dict:
-        found = library.listing(filters, sort, order == "desc", seed)
+        found = library.listing(filters, sort, order == "desc", seed, then)
         end = cursor + limit
         terms = query.parse_query(filters.q)
         with library.lock:
@@ -276,6 +335,8 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
         if filters.cloud is not None:
             matched = library.cloud_matches(filters.cloud)
             items = [{**item, "matched": matched.get(item["id"])} for item in items]
+        if filters.suggest is not None or "taste" in (sort, then):
+            items = _with_reasons(library, items, filters.suggest)
         return {
             "items": items,
             "total": len(found),
@@ -289,17 +350,30 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
         sort: Literal[catalog.SORTS] = "added",
         order: Literal["asc", "desc"] = "asc",
         seed: int = 0,
+        then: Literal["taste"] | None = None,
         start: Annotated[int, Query(ge=0)] = 0,
         end: Annotated[int, Query(ge=0)] = 0,
     ) -> dict:
         """id по позициям в выдаче [start, end): выделение диапазоном и рамкой."""
-        found = library.listing(filters, sort, order == "desc", seed)
+        found = library.listing(filters, sort, order == "desc", seed, then)
         return {"ids": [item.id for item in found[start : min(end, start + MAX_BATCH)]]}
 
     @app.get("/api/images/{image_id}")
     def image(image_id: int) -> dict:
-        with library.lock:
-            return card.build_card(library.conn, library.config, library.item(image_id))
+        return _card(library, image_id)
+
+    @app.delete("/api/images/{image_id}")
+    def delete_image(image_id: int) -> dict:
+        """Окончательно: файлы в корнях, превью и все данные картинки. Подтверждает клиент."""
+        item = library.item(image_id)
+        try:
+            with library.lock:
+                removed = remove.delete_files(library.conn, library.config, image_id)
+        except remove.RemoveError as error:
+            raise HTTPException(409, str(error)) from error
+        library.edit_tags([image_id], lambda conn, i: remove.drop_image(conn, i))
+        remove.delete_thumb(library.config, item.sha256)
+        return {"deleted": True, "files": removed}
 
     @app.get("/api/images/{image_id}/similar")
     def similar(image_id: int, count: Annotated[int, Query(ge=1, le=100)] = 24) -> dict:
@@ -312,6 +386,10 @@ def _add_image_routes(app: FastAPI, library: Library) -> None:
                 for brief, (_, distance) in zip(briefs, found, strict=True)
             ]
         }
+
+    @app.get("/api/images/{image_id}/similar-tags")
+    def similar_tags(image_id: int, count: Annotated[int, Query(ge=1, le=100)] = 24) -> dict:
+        return {"items": _similar_tags(library, image_id, count)}
 
     @app.get("/api/images/{image_id}/file")
     def original(image_id: int) -> Response:
@@ -431,7 +509,7 @@ def _stats(library: Library) -> dict:
         "levels": levels,
         "rated": rated,
         "min_ratings": library.config.difficulty.min_ratings,
-        "favorite": sum(f.favorite for f in flags),
+        "starred": sum(f.stars > 0 for f in flags),
         "hidden": sum(f.hidden for f in flags),
         "drawn": sum(f.drawn for f in flags),
     }
@@ -447,7 +525,7 @@ def _add_edit_routes(app: FastAPI, library: Library) -> None:
         with library.lock:
             if image_id not in library.snapshot().items:
                 return {"removed": True}
-            return card.build_card(library.conn, library.config, library.item(image_id))
+            return _card(library, image_id)
 
     @app.post("/api/images/{image_id}/tags")
     def add_tag(image_id: int, body: TagBody) -> dict:
@@ -584,6 +662,164 @@ def _add_cloud_routes(app: FastAPI, library: Library) -> None:
         with library.writing() as conn:
             _require_cloud(conn, cloud)
             clouds.delete(conn, cloud)
+        return {"ok": True}
+
+
+def _card(library: Library, image_id: int) -> dict:
+    """Карточка и объяснение, чем картинка близка к любимым."""
+    with library.lock:
+        found = card.build_card(library.conn, library.config, library.item(image_id))
+        profile = library.taste_profile()
+        # Без профиля индекс тегов не нужен: он строится долго.
+        pairs = library.tag_index().get(image_id, ()) if profile.tags else ()
+    matched = taste.matched_tags(profile, pairs)[:REASONS]
+    return {**found, "taste": [_profile_entry(tag, profile.size) for tag in matched]}
+
+
+def _profile_entry(tag: taste.ProfileTag, size: int) -> dict:
+    return {
+        "name": tag.name,
+        "display": query.display_name(tag.name),
+        "category": tag.category,
+        "images": tag.images,
+        "samples": size,
+        "share": tag.share,
+        "base_share": tag.base_share,
+        "ratio": tag.ratio,
+    }
+
+
+def _reason_names(profile: taste.Profile, pairs: tuple[tuple[str, str], ...]) -> list[str]:
+    return [query.display_name(t.name) for t in taste.matched_tags(profile, pairs)[:REASONS]]
+
+
+def _with_reasons(library: Library, items: list[dict], collection: int | None) -> list[dict]:
+    """why — теги, из-за которых картинка предложена или стоит выше в «может понравиться»."""
+    with library.lock:
+        profile = (
+            library.taste_profile()
+            if collection is None
+            else library.collection_profile(collection)
+        )
+        if not profile.tags:
+            return items
+        index = library.tag_index()
+        return [
+            {**item, "why": _reason_names(profile, index.get(item["id"], ()))} for item in items
+        ]
+
+
+def _similar_tags(library: Library, image_id: int, count: int) -> list[dict]:
+    with library.lock:
+        library.item(image_id)
+        found = related.similar_by_tags(library.tag_index(), library.tag_counts(), image_id, count)
+        items = [library.item(similar.image_id) for similar in found]
+    return [
+        {
+            **brief,
+            "similarity": similar.similarity,
+            "shared": [query.display_name(name) for name, _ in similar.shared[:REASONS]],
+        }
+        for brief, similar in zip(_briefs(library, items), found, strict=True)
+    ]
+
+
+def _taste(library: Library) -> dict:
+    with library.lock:
+        profile = library.taste_profile()
+    ranked = profile.ranked()
+    groups = {
+        "characters": [t for t in ranked if t.category == "character"],
+        "tags": [t for t in ranked if t.category != "character"],
+    }
+    return {
+        "liked": profile.size,
+        "required": taste.MIN_LIKED,
+        **{
+            key: [_profile_entry(tag, profile.size) for tag in tags[:PROFILE_ROWS]]
+            for key, tags in groups.items()
+        },
+    }
+
+
+def _characters(library: Library) -> list[dict]:
+    with library.lock:
+        flags = catalog.load_flags(library.conn)
+        found = related.characters(
+            library.tag_index(),
+            {i: f.stars for i, f in flags.items()},
+            {i for i, f in flags.items() if f.hidden},
+        )
+        covers = [library.item(c.cover) for c in found]
+    return [
+        {
+            "name": c.name,
+            "display": query.display_name(c.name),
+            "count": c.count,
+            "liked": c.liked,
+            "thumb": _thumb_url(cover),
+        }
+        for c, cover in zip(found, covers, strict=True)
+    ]
+
+
+def _add_discovery_routes(app: FastAPI, library: Library) -> None:
+    @app.get("/api/taste")
+    def taste_profile() -> dict:
+        return _taste(library)
+
+    @app.get("/api/characters")
+    def characters() -> dict:
+        return {"characters": _characters(library)}
+
+
+def _saved_filters(params: dict[str, str]) -> catalog.Filters:
+    """Фильтры из сохранённых параметров; всё лишнее и неверное отклоняется."""
+    try:
+        found = SavedFilters.model_validate(params)
+    except ValidationError as error:
+        names = ", ".join(str(e["loc"][0]) for e in error.errors())
+        raise userdata.InvalidInput(f"такой фильтр сохранить нельзя: {names}") from error
+    return parse_filters(**found.model_dump(exclude={"sort", "order", "seed"}))
+
+
+def _list_smart(library: Library) -> list[dict]:
+    with library.lock:
+        return [
+            {**item, "count": library.count(_saved_filters(item["params"]))}
+            for item in smart.load_all(library.conn)
+        ]
+
+
+def _require_smart(conn, number: int) -> None:
+    if not smart.exists(conn, number):
+        raise HTTPException(404, "умная коллекция не найдена")
+
+
+def _add_smart_routes(app: FastAPI, library: Library) -> None:
+    @app.get("/api/smart")
+    def list_smart() -> dict:
+        return {"smart": _list_smart(library)}
+
+    @app.post("/api/smart", status_code=201)
+    def create(body: SmartBody) -> dict:
+        params = {key: value for key, value in body.params.items() if value}
+        _saved_filters(params)  # проверка до записи
+        with library.writing() as conn:
+            return {"id": smart.create(conn, body.name, params)}
+
+    @app.patch("/api/smart/{number}")
+    def rename(number: int, body: NameBody) -> dict:
+        with library.writing() as conn:
+            _require_smart(conn, number)
+            smart.rename(conn, number, body.name)
+        return {"ok": True}
+
+    @app.delete("/api/smart/{number}")
+    def delete(number: int) -> dict:
+        with library.writing() as conn:
+            _require_smart(conn, number)
+            smart.delete(conn, number)
         return {"ok": True}
 
 

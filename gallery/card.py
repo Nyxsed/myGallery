@@ -45,7 +45,7 @@ def build_card(conn: sqlite3.Connection, config: Config, item: Item) -> dict:
 
 def flags_dict(flags: Flags) -> dict:
     return {
-        "favorite": flags.favorite,
+        "stars": flags.stars,
         "hidden": flags.hidden,
         "drawn": flags.drawn,
         "note": flags.note,

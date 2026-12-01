@@ -41,6 +41,9 @@ E:\projects\Python\anime_gallery\
     tag_stage.py             # этап tag: конвейер, запись, удаление тегов модели
     query.py                 # эффективные теги и поиск (CLI, сервер, экспорт)
     clouds.py                # облака тегов: хранение и подсчёт совпадений
+    taste.py                 # профиль по тегам: вкус и предложения в коллекцию
+    related.py               # похожие по тегам и персонажи
+    smart.py                 # умные коллекции: сохранённые фильтры
     difficulty.py            # формула сложности: чистые функции
     difficulty_stage.py      # признаки из базы, пересчёт, выборки, ручные оценки
     calibrate.py             # ридж-регрессия по оценкам, подбор картинок для оценки
@@ -49,6 +52,7 @@ E:\projects\Python\anime_gallery\
     catalog.py               # снимок выдачи: фильтры, сортировки, похожие по pHash
     card.py                  # карточка картинки
     userdata.py              # запись ручных тегов, блокировок, флагов, коллекций
+    remove.py                # удаление картинки из корней, превью и базы (по подтверждению)
     jobs.py                  # калибровка в потоке, update отдельным процессом
     update.py                # все этапы по порядку, пробный запуск, ход работы
     lockfile.py  files.py    # блокировка по PID; атомарная запись файлов
@@ -59,7 +63,7 @@ E:\projects\Python\anime_gallery\
     # отложено: embeddings.py (этап 06)
   tools\metric_extremes.py   # HTML для проверки метрик глазами
   tools\difficulty_ladder.py # HTML с примерами каждого уровня сложности
-  web\                       # index.html, app.js, style.css (без сборщиков)
+  web\                       # index.html, app.js, discover.js, style.css (без сборщиков)
   tests\
   docs\ARCHITECTURE.md  docs\DECISIONS.md  docs\USAGE.md
   prompts\                   # задачи этапов 01–07
@@ -129,7 +133,10 @@ port = 8765
 - `ratings` — ручные оценки сложности для калибровки: `image_id`, `value` (1 = легко, 2 = средне, 3 = сложно), `rated_at`.
 - `collections`, `collection_items` — пользовательские группы.
 - `tag_clouds` (миграция v3) — облака тегов: `id`, `name` (unique), `tags` (JSON-список имён тегов), `created_at`. В облаке картинки с двумя и более тегами набора, порядок — по числу совпадений.
-- `image_flags` — `favorite`, `hidden`, `drawn` (уже нарисовал), заметка.
+- `image_flags` — `stars` («насколько нравится», 1–5; 0 — без оценки), `hidden`, `drawn` (уже нарисовал), заметка. Миграция v4 заменила `favorite` на `stars` (избранное → 5).
+- `smart_collections` (миграция v4) — умные коллекции: `id`, `name` (unique), `params` (JSON с фильтрами и сортировкой, как в адресе страницы), `created_at`. Состав не хранится.
+
+Перед миграцией v4 `connect()` копирует существующую базу в `backups/pre_v4.sqlite` рядом с ней; ротация этот файл не трогает.
 - `embeddings` — `image_id`, `model`, `vector` (BLOB float16) — этап 06.
 
 Все пользовательские данные привязаны к `image_id` (содержимому), поэтому сохраняются при переносе файла.
@@ -158,9 +165,10 @@ port = 8765
 - Всё, что показывает сервер, берётся из снимка выдачи (`catalog.py`): картинки с доступным файлом минус `query.restricted_ids`. Для остальных API отвечает 404, в том числе на запись.
 - Неразмеченные (`query.unlabeled_ids`) есть в снимке, но видны только с фильтром `unlabeled=1`: в обычную выдачу, «похожие», частоты тегов, счётчики коллекций и статистику они не входят.
 - Все записи идут через одно соединение: `PRAGMA data_version` на нём меняется только от чужих коммитов (CLI), тогда снимок строится заново. После правки тегов снимок тоже строится заново.
+- Профиль вкуса, предложения, похожие по тегам и персонажи считаются по индексу тегов обычной галереи в памяти, поэтому исключения из выдачи и неразмеченные в них не попадают.
 - Фильтрация, сортировка и страницы (по 200, `cursor` — смещение) — на сервере. Оценки без значения всегда в конце.
 
-API: `/api/images`, `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/clouds` (параметры `cloud` и `cloud_ranked` у списков); `/api/tags?prefix=` (подсказки по всей галерее), `/api/tags/available` (все теги выдачи с теми же параметрами фильтров, что у `/api/images`); `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`; `/api/update`.
+API: `/api/images` (`then=taste` — вкус как вторичный ключ сортировки), `/api/image-ids` (id по позициям, для выделения), `/api/images/{id}` (`DELETE` стирает файлы, превью и данные) и `/file`, `/similar`, `/tags`, `/blocks`, `/rating`, `/flags`; `/thumbs/{id}`; `/api/batch/{tags,collection,flags}`; `/api/collections`; `/api/clouds` (параметры `cloud` и `cloud_ranked` у списков); `/api/smart`; `/api/taste`; `/api/characters`; `/api/images/{id}/similar-tags`; у списков также `stars`, `suggest` (предложения в коллекцию), сортировки `stars` и `taste`; `/api/tags?prefix=` (подсказки по всей галерее), `/api/tags/available` (все теги выдачи с теми же параметрами фильтров, что у `/api/images`); `/api/open/{id}`; `/api/stats`; `/api/rate-suggest`; `/api/calibrate`; `/api/update`.
 
 ## Соглашения по реализации
 

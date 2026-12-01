@@ -28,7 +28,6 @@ log = logging.getLogger(__name__)
 
 FORMATS = ("txt", "xmp", "json")
 SAVE_EVERY = 500
-FAVORITE_STARS = 5
 
 NS_X = "adobe:ns:meta/"
 NS_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -294,14 +293,9 @@ def _xml_text(text: str) -> str:
 
 
 def _stars(conn: sqlite3.Connection, image_id: int) -> int | None:
-    """xmp:Rating: избранное — 5 звёзд, иначе моя оценка сложности 1–3."""
-    flag = conn.execute(
-        "SELECT favorite FROM image_flags WHERE image_id = ?", (image_id,)
-    ).fetchone()
-    if flag and flag[0]:
-        return FAVORITE_STARS
-    rating = conn.execute("SELECT value FROM ratings WHERE image_id = ?", (image_id,)).fetchone()
-    return rating[0] if rating else None
+    """xmp:Rating — мои звёзды «насколько нравится»; без оценки поле не пишется."""
+    row = conn.execute("SELECT stars FROM image_flags WHERE image_id = ?", (image_id,)).fetchone()
+    return (row[0] or None) if row else None
 
 
 def _details(conn: sqlite3.Connection, source: Source, tags: list[query.EffectiveTag]) -> dict:
@@ -321,7 +315,7 @@ def _details(conn: sqlite3.Connection, source: Source, tags: list[query.Effectiv
     ).fetchone()
     flags = _rows(
         conn,
-        "SELECT favorite, hidden, drawn, note FROM image_flags WHERE image_id = ?",
+        "SELECT stars, hidden, drawn, note FROM image_flags WHERE image_id = ?",
         source.image_id,
     )
     collections = conn.execute(

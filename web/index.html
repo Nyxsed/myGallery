@@ -13,6 +13,11 @@
     <strong>anime-gallery</strong>
     <nav>
       <button data-mode="gallery" class="active">Галерея</button>
+      <button data-mode="characters">Персонажи</button>
+      <button data-mode="taste">Мой вкус</button>
+      <button id="recommend"
+              title="Картинки без оценки, похожие тегами на твои 4–5 звёзд">
+        ✦ Мне может понравиться</button>
       <button data-mode="calibrate">Калибровка</button>
       <button data-mode="practice">Практика</button>
     </nav>
@@ -23,6 +28,8 @@
     <span class="spacer"></span>
     <label>Плитка <input id="tile-size" type="range" min="100" max="360" step="10"></label>
     <select id="sort" title="Сортировка">
+      <option value="taste" hidden>Мне может понравиться</option>
+      <option value="stars">Мои звёзды</option>
       <option value="difficulty">Сложность</option>
       <option value="lines">Линии</option>
       <option value="tone">Тон</option>
@@ -51,11 +58,9 @@
       </div>
       <div id="unknown" class="warning"></div>
     </section>
-    <section>
-      <h3>Облака тегов</h3>
-      <ul id="clouds" class="saved"></ul>
-      <p id="cloud-note" class="muted" hidden></p>
-      <button id="new-cloud">+ Новое облако</button>
+    <section id="suggest-box" hidden>
+      <p id="suggest-note" class="warning"></p>
+      <button id="suggest-close">← Вернуться в галерею</button>
     </section>
     <section>
       <h3>Уровень</h3>
@@ -74,7 +79,17 @@
     </section>
     <section id="toggles">
       <label><input type="checkbox" data-filter="mono"> Монохром</label>
-      <label><input type="checkbox" data-filter="favorite"> Только избранное</label>
+      <label title="Насколько нравится">Звёзды
+        <select id="stars">
+          <option value="">любые</option>
+          <option value="1">от 1★</option>
+          <option value="2">от 2★</option>
+          <option value="3">от 3★</option>
+          <option value="4">от 4★</option>
+          <option value="5">только 5★</option>
+          <option value="none">без оценки</option>
+        </select>
+      </label>
       <label><input type="checkbox" data-filter="hide_drawn"> Скрыть нарисованные</label>
       <label title="Комиксы и манга: по тегам и эвристике рамок">
         <input type="checkbox" data-filter="hide_unsuitable"> Скрыть комиксы</label>
@@ -97,6 +112,18 @@
         <button>+</button>
       </form>
     </section>
+    <section>
+      <h3>Умные коллекции</h3>
+      <ul id="smart" class="saved"></ul>
+      <button id="new-smart" title="Запомнить нынешние фильтры и сортировку">
+        + Сохранить фильтры</button>
+    </section>
+    <section>
+      <h3>Облака тегов</h3>
+      <ul id="clouds" class="saved"></ul>
+      <p id="cloud-note" class="muted" hidden></p>
+      <button id="new-cloud">+ Новое облако</button>
+    </section>
     <section id="stats" class="muted"></section>
   </aside>
 
@@ -116,8 +143,15 @@
     <select id="batch-collection"></select>
     <button data-batch="collection-add">В коллекцию</button>
     <button data-batch="collection-remove">Из коллекции</button>
-    <button data-batch="favorite" data-value="1">★ В избранное</button>
-    <button data-batch="favorite" data-value="0">Убрать ★</button>
+    <select id="batch-stars" title="Насколько нравится">
+      <option value="">Звёзды…</option>
+      <option value="5">★★★★★</option>
+      <option value="4">★★★★</option>
+      <option value="3">★★★</option>
+      <option value="2">★★</option>
+      <option value="1">★</option>
+      <option value="0">снять оценку</option>
+    </select>
     <button data-batch="drawn" data-value="1">✓ Нарисовано</button>
     <button data-batch="drawn" data-value="0">Снять ✓</button>
     <button data-batch="hidden" data-value="1">Скрыть</button>
@@ -140,6 +174,34 @@
     </div>
     <div id="panel"></div>
     <button class="close" title="Закрыть (Esc)">×</button>
+  </div>
+
+  <div id="characters" class="overlay focus" hidden>
+    <div class="bar">
+      <strong>Персонажи</strong>
+      <input id="characters-search" type="search" autocomplete="off" placeholder="поиск по имени">
+      <select id="characters-sort" title="Сортировка">
+        <option value="count">по числу картинок</option>
+        <option value="liked">по числу любимых</option>
+        <option value="name">по имени</option>
+      </select>
+      <span id="characters-count" class="muted"></span>
+      <span class="spacer"></span>
+      <button class="close-mode">Закрыть (Esc)</button>
+    </div>
+    <div class="page">
+      <div id="characters-list" class="characters"></div>
+      <p id="characters-empty" class="muted" hidden>Персонажей не нашлось</p>
+    </div>
+  </div>
+
+  <div id="taste" class="overlay focus" hidden>
+    <div class="bar">
+      <strong>Мой вкус</strong>
+      <span class="spacer"></span>
+      <button class="close-mode">Закрыть (Esc)</button>
+    </div>
+    <div class="page"><div id="taste-body" class="profile"></div></div>
   </div>
 
   <div id="calibrate" class="overlay focus" hidden>

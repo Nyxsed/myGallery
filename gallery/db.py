@@ -1,5 +1,6 @@
 """SQLite: подключение, схема и миграции через PRAGMA user_version."""
 
+import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -160,8 +161,34 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """Звёзды 1–5 вместо избранного (избранное становится 5★) и умные коллекции."""
+    conn.execute(
+        """ALTER TABLE image_flags ADD COLUMN stars INTEGER NOT NULL DEFAULT 0
+           CHECK (stars BETWEEN 0 AND 5)"""
+    )
+    conn.execute("UPDATE image_flags SET stars = 5 WHERE favorite = 1")
+    conn.execute("ALTER TABLE image_flags DROP COLUMN favorite")
+    # params — JSON с параметрами фильтров, как в адресе страницы.
+    conn.execute(
+        """CREATE TABLE smart_collections (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            params TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+
 # Старые миграции не меняются: новое изменение схемы — новая функция в конце списка.
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_v1, _migrate_v2, _migrate_v3]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
+    _migrate_v1,
+    _migrate_v2,
+    _migrate_v3,
+    _migrate_v4,
+]
+# Миграции, переписывающие данные пользователя: перед ними база копируется.
+_BACKUP_BEFORE = (4,)
 
 
 def utcnow() -> str:
@@ -177,8 +204,32 @@ def connect(path: Path, shared: bool = False) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    _backup_before_migration(conn, path)
     migrate(conn)
     return conn
+
+
+def _backup_before_migration(conn: sqlite3.Connection, path: Path) -> None:
+    """Копия в backups/pre_v<номер>.sqlite. Ротация копий её не удаляет.
+
+    У новой базы копировать нечего. Готовая копия не перезаписывается.
+    """
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for number in _BACKUP_BEFORE:
+        if not 0 < version < number <= len(MIGRATIONS):
+            continue
+        target = Path(path).parent / "backups" / f"pre_v{number}.sqlite"
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(".tmp")
+        writer = sqlite3.connect(temporary)
+        try:
+            conn.backup(writer)
+            writer.execute("PRAGMA journal_mode=DELETE")  # копия — один файл без -wal
+        finally:
+            writer.close()
+        os.replace(temporary, target)
 
 
 def migrate(conn: sqlite3.Connection) -> None:

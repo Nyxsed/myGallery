@@ -10,7 +10,7 @@ from gallery.config import ConfigError, load_config
 from gallery.db import connect
 from gallery.difficulty_stage import DifficultySummary
 from gallery.scan import scan
-from gallery.thumbs import run_thumbs
+from gallery.thumbs import run_thumbs, thumb_path
 from tests.conftest import write_config
 from tests.test_difficulty import add_image
 from tests.test_query import auto, manual
@@ -167,7 +167,7 @@ def test_missing_thumb_shows_placeholder(client, ids, config):
 
 def test_requests_from_other_sites_are_rejected(client, ids):
     url = f"/api/images/{ids['sketch']}/flags"
-    plain = client.put(url, json={"favorite": True}, headers={"X-Gallery": ""})
+    plain = client.put(url, json={"stars": 5}, headers={"X-Gallery": ""})
     assert plain.status_code == 403
     assert client.get("/api/images", headers={"host": "evil.example"}).status_code == 400
     assert client.get("/").headers["cross-origin-resource-policy"] == "same-origin"
@@ -269,17 +269,17 @@ def test_collections(client, ids):
 
 def test_flags_ratings_and_batches(client, ids, conn):
     url = f"/api/images/{ids['sketch']}"
-    flags = client.put(f"{url}/flags", json={"favorite": True, "note": "рука"}).json()
-    assert flags == {"favorite": True, "hidden": False, "drawn": False, "note": "рука"}
-    assert keys(ids, listed(client, favorite=1)) == ["sketch"]
+    flags = client.put(f"{url}/flags", json={"stars": 4, "note": "рука"}).json()
+    assert flags == {"stars": 4, "hidden": False, "drawn": False, "note": "рука"}
+    assert keys(ids, listed(client, stars=4)) == ["sketch"]
+    assert listed(client, stars=5) == []
+    assert "sketch" not in keys(ids, listed(client, stars="none"))
     client.put(f"{url}/flags", json={"drawn": True})
     assert "sketch" not in keys(ids, listed(client, hide_drawn=1))
     client.put(f"{url}/flags", json={"hidden": True})
     assert "sketch" not in keys(ids, listed(client))
     assert "sketch" in keys(ids, listed(client, show_hidden=1))
-    client.put(
-        f"{url}/flags", json={"favorite": False, "hidden": False, "drawn": False, "note": ""}
-    )
+    client.put(f"{url}/flags", json={"stars": 0, "hidden": False, "drawn": False, "note": ""})
     assert conn.execute("SELECT COUNT(*) FROM image_flags").fetchone()[0] == 0
 
     assert client.put(f"{url}/rating", json={"value": 2}).json() == {"rating": 2, "total": 1}
@@ -350,7 +350,7 @@ def test_user_data_survives_rename_and_rescan(client, ids, config, conn, root):
     url = f"/api/images/{ids['sketch']}"
     client.post(f"{url}/tags", json={"name": "keep_me"})
     client.delete(f"{url}/tags", params={"name": "monochrome"})
-    client.put(f"{url}/flags", json={"favorite": True})
+    client.put(f"{url}/flags", json={"stars": 5})
     client.put(f"{url}/rating", json={"value": 1})
     (root / "moved").mkdir()
     os.replace(root / "sketch.png", root / "moved" / "новое имя.png")
@@ -360,7 +360,7 @@ def test_user_data_survives_rename_and_rescan(client, ids, config, conn, root):
     assert card["paths"] == [(root / "moved" / "новое имя.png").as_posix()]
     assert "keep_me" in tag_names(card)
     assert card["blocked"] == ["monochrome"]
-    assert (card["flags"]["favorite"], card["rating"]) == (True, 1)
+    assert (card["flags"]["stars"], card["rating"]) == (5, 1)
     assert keys(ids, listed(client, q="keep_me")) == ["sketch"]
 
 
@@ -461,3 +461,65 @@ def test_failed_calibration_is_reported(config, monkeypatch):
     job.start()
     job.join(30)
     assert job.status() == {"state": "error", "error": "сломанный файл весов"}
+
+
+def test_delete_image_removes_file_thumb_and_data(client, ids, conn, config, root):
+    victim = ids["sketch"]
+    sha = conn.execute("SELECT sha256 FROM images WHERE id = ?", (victim,)).fetchone()[0]
+    thumb = thumb_path(config.thumbs_dir, sha)
+    client.put(f"/api/images/{victim}/flags", json={"stars": 4})
+    client.post(f"/api/images/{victim}/tags", json={"name": "mine"})
+    assert thumb.is_file()
+
+    answer = client.delete(f"/api/images/{victim}")
+    assert answer.json() == {"deleted": True, "files": 1}
+    assert not (root / "sketch.png").exists()
+    assert not thumb.exists()
+    assert conn.execute("SELECT COUNT(*) FROM images WHERE id = ?", (victim,)).fetchone()[0] == 0
+    for table in ("files", "image_flags", "manual_tags", "auto_tags", "difficulty"):
+        assert (
+            conn.execute(f"SELECT COUNT(*) FROM {table} WHERE image_id = ?", (victim,)).fetchone()[
+                0
+            ]
+            == 0
+        )
+    assert victim not in listed(client)
+    assert client.delete(f"/api/images/{victim}").status_code == 404
+    assert (root / "flat.png").exists()  # соседние не тронуты
+
+
+def test_delete_image_refuses_paths_outside_roots(client, ids, conn, tmp_path):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"x")
+    conn.execute(
+        "UPDATE files SET root = ?, rel_path = ?, path_key = ? WHERE image_id = ?",
+        (tmp_path.as_posix(), "outside.png", "x:/outside", ids["flat"]),
+    )
+    assert client.delete(f"/api/images/{ids['flat']}").status_code == 409
+    assert outside.exists()
+
+
+def test_then_taste_breaks_ties(client, ids, monkeypatch):
+    """Звёзды равны у всех — порядок задаёт вкус, а не id."""
+    order = [ids["noisy"], ids["clear"], ids["flat"]]
+    scores = {image: float(len(order) - n) for n, image in enumerate(order)}
+    monkeypatch.setattr(
+        server.Library, "_sort_values", lambda self, sort: scores if sort == "taste" else {}
+    )
+    found = listed(client, sort="stars", order="desc", then="taste")
+    assert found[:3] == order
+    assert listed(client, sort="stars", order="asc", then="taste")[:3] == order
+
+
+def test_sort_items_tiebreak_for_rated_and_unrated():
+    def item(number: int, stars_score: float | None) -> catalog.Item:
+        scores = {} if stars_score is None else {"difficulty": stars_score}
+        return catalog.Item(number, "h", 1, 1, "", None, "a.png", 1, number, scores)
+
+    items = [item(1, 50.0), item(2, 50.0), item(3, 50.0), item(4, None), item(5, None)]
+    taste = {1: 0.1, 2: 0.9, 3: 0.5, 5: 0.7}
+    for descending in (False, True):
+        found = catalog.sort_items(items, "difficulty", descending, tiebreak=taste)
+        assert [i.id for i in found] == [2, 3, 1, 5, 4]
+    # без вкуса прежнее поведение: равные по id
+    assert [i.id for i in catalog.sort_items(items, "difficulty")] == [1, 2, 3, 4, 5]

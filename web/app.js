@@ -1,13 +1,17 @@
 // Веб-интерфейс anime-gallery: сетка, фильтры, облака тегов, просмотр, калибровка и практика.
+// Умные коллекции, персонажи и «Мой вкус» — в discover.js.
 // Данные из базы вставляются только как текст (textContent), без innerHTML.
+
+import { createDiscover } from "/discover.js";
 
 const PAGE = 200;
 const GAP = 8;
 const OVERSCAN = 2;
-const CHECKS = ["mono", "favorite", "hide_drawn", "hide_unsuitable", "show_hidden"];
+const CHECKS = ["mono", "hide_drawn", "hide_unsuitable", "show_hidden"];
 const RANGES = ["diff", "lines", "tone", "subject"];
 const FILTER_KEYS = [
-  "q", "cloud", "levels", "kind", "collection", "unlabeled", ...CHECKS,
+  "q", "cloud", "levels", "kind", "stars", "collection", "suggest", "unlabeled", "recommend",
+  ...CHECKS,
   ...RANGES.flatMap((name) => [`${name}_min`, `${name}_max`]),
 ];
 const CATEGORIES = {
@@ -70,8 +74,12 @@ const state = {
   anchor: null,
 };
 
-const sortName = () => state.params.get("sort") || "added";
-const sortOrder = () => state.params.get("order") || (sortName() === "added" ? "desc" : "asc");
+const recommending = () => Boolean(state.params.get("recommend"));
+const sortName = () => state.params.get("sort") || (recommending() ? "taste" : "added");
+// Для дат, размера, звёзд и «понравится» сначала новые и большие, для остального — наоборот.
+const DESC_SORTS = ["mtime", "added", "size", "stars", "taste"];
+const sortOrder = () => state.params.get("order")
+  || (DESC_SORTS.includes(sortName()) ? "desc" : "asc");
 const seed = () => Number(state.params.get("seed")) || 1;
 
 function filterParams() {
@@ -87,6 +95,8 @@ function listParams() {
   result.set("sort", sortName());
   result.set("order", sortOrder());
   if (sortName() === "random") result.set("seed", seed());
+  // В режиме «может понравиться» при равенстве главной сортировки решает вкус.
+  if (recommending() && sortName() !== "taste") result.set("then", "taste");
   return result;
 }
 
@@ -213,10 +223,13 @@ function addTile(index) {
 function fillTile(tile, item) {
   tile.dataset.id = item.id;
   tile.classList.toggle("selected", state.selection.has(item.id));
-  const flags = [["favorite", "★", "избранное"], ["drawn", "✓", "нарисовано"],
-    ["hidden", "⊘", "скрыто"]]
+  const flags = [["drawn", "✓", "нарисовано"], ["hidden", "⊘", "скрыто"]]
     .filter(([name]) => item.flags[name])
     .map(([, mark, title]) => el("span", { title }, mark));
+  if (item.flags.stars) {
+    flags.unshift(el("span", { title: "насколько нравится" }, `★${item.flags.stars}`));
+  }
+  tile.title = item.why?.length ? `Совпадает: ${item.why.join(", ")}` : "";
   const cloud = activeCloud();
   tile.replaceChildren(
     el("img", { src: item.thumb, alt: "", draggable: false, decoding: "async" }),
@@ -224,7 +237,68 @@ function fillTile(tile, item) {
       `${item.matched}/${cloud.tags.length}`) : "",
     item.level ? el("span", { className: `badge l${item.level}` }, String(item.level)) : "",
     el("div", { className: "icons" }, ...flags),
+    el("button", {
+      className: "tile-ui stars-btn",
+      title: "Насколько нравится",
+      onclick: (event) => openStarMenu(event.currentTarget, item),
+    }, `${item.flags.stars ? "★" : "☆"} ${item.flags.stars || 0}`),
+    el("button", {
+      className: "tile-ui del-btn",
+      title: "Удалить картинку навсегда",
+      onclick: () => deleteImage(item),
+    }, "🗑"),
   );
+}
+
+// ---------- звёзды и удаление прямо на плитке ----------
+
+let starMenu = null;
+
+function closeStarMenu() {
+  starMenu?.remove();
+  starMenu = null;
+}
+
+function openStarMenu(button, item) {
+  closeStarMenu();
+  const box = button.getBoundingClientRect();
+  starMenu = el("div", { className: "star-menu" },
+    ...[5, 4, 3, 2, 1, 0].map((stars) => el("button", {
+      className: stars === item.flags.stars ? "on" : "",
+      onclick: () => {
+        closeStarMenu();
+        rateTile(item, stars);
+      },
+    }, stars ? `${"★".repeat(stars)}` : "☆ нет оценки")));
+  Object.assign(starMenu.style, { left: `${box.left}px`, top: `${box.bottom + 2}px` });
+  document.body.append(starMenu);
+  // Меню не должно выходить за нижний край окна.
+  const menu = starMenu.getBoundingClientRect();
+  if (menu.bottom > window.innerHeight) {
+    starMenu.style.top = `${Math.max(0, box.top - menu.height - 2)}px`;
+  }
+}
+
+async function rateTile(item, stars) {
+  const flags = await api(`/api/images/${item.id}/flags`, { method: "PUT", body: { stars } });
+  patchItem(item.id, { flags });
+  toast(stars ? `Звёзды: ${stars}` : "Оценка «нравится» снята");
+}
+
+async function deleteImage(item) {
+  const text = "Удалить картинку навсегда?\n\nФайл будет стёрт с диска (во всех папках "
+    + "коллекции), а превью и все данные — теги, оценки, коллекции — удалены из базы. "
+    + "Отменить это нельзя.";
+  if (!confirm(text)) return;
+  await api(`/api/images/${item.id}`, { method: "DELETE" });
+  state.selection.delete(item.id);
+  toast("Картинка удалена");
+  await reloadList({ keepScroll: true });
+  updateSelection();
+  loadStats();
+  loadCollections();
+  loadClouds();
+  discover.loadSmart();
 }
 
 function refreshTiles() {
@@ -345,8 +419,7 @@ function startBand(down) {
 
 // ---------- пакетные действия ----------
 
-async function runBatch(button) {
-  const action = button.dataset.batch;
+async function runBatch(button, action = button.dataset.batch) {
   if (action === "clear") {
     clearSelection();
     return;
@@ -372,6 +445,11 @@ async function runBatch(button) {
     result = await post("/api/batch/collection",
       { collection_id: collection, action: action.split("-")[1] });
     loadCollections();
+  } else if (action === "stars") {
+    const stars = Number(button.value);
+    button.value = "";
+    if (ids.length > 20 && !confirm(`Изменить звёзды у ${ids.length} картинок?`)) return;
+    result = await post("/api/batch/flags", { stars });
   } else {
     result = await post("/api/batch/flags", { [action]: button.dataset.value === "1" });
   }
@@ -379,6 +457,7 @@ async function runBatch(button) {
   toast(`Готово: ${result.changed}${removed}`);
   await reloadList({ keepScroll: true });
   loadStats();
+  discover.loadSmart();
   if (action.startsWith("tag-")) loadClouds();
 }
 
@@ -577,13 +656,18 @@ function syncControls() {
     box.checked = Boolean(state.params.get(box.dataset.filter));
   });
   $("#kind").value = state.params.get("kind") || "";
+  $("#stars").value = state.params.get("stars") || "";
+  $("#sort option[value=taste]").hidden = !recommending() && sortName() !== "taste";
   $("#sort").value = sortName();
   $("#order").textContent = sortOrder() === "asc" ? "↑" : "↓";
   $("#order").hidden = sortName() === "random";
   $("#reshuffle").hidden = sortName() !== "random";
+  syncNav();
   renderCollections();
   renderClouds();
   renderUnlabeled();
+  renderSuggest();
+  discover.renderSmart();
 }
 
 // ---------- облака тегов ----------
@@ -688,6 +772,11 @@ function setReference(changes) {
   syncReference();
 }
 
+/** Новая картинка — чистые инструменты: зеркало, сетка, чёрно-белый режим и ступени тона. */
+function resetReference() {
+  setReference({ mirror: false, gray: false, grid: 0, tone: 0 });
+}
+
 const nextStep = (steps, value) => steps[(steps.indexOf(value) + 1) % steps.length];
 
 const REF_KEYS = {
@@ -771,10 +860,33 @@ function bindReference() {
 async function loadCollections() {
   state.collections = (await api("/api/collections")).collections;
   renderCollections();
-  const chosen = $("#batch-collection").value;
+  const chosen = state.params.get("suggest") || $("#batch-collection").value;
   $("#batch-collection").replaceChildren(
     ...state.collections.map((c) => el("option", { value: c.id }, c.name)));
   if (chosen) $("#batch-collection").value = chosen;
+  renderSuggest();
+}
+
+const suggestedCollection = () =>
+  state.collections.find((c) => String(c.id) === state.params.get("suggest"));
+
+function renderSuggest() {
+  const open = Boolean(state.params.get("suggest"));
+  $("#suggest-box").hidden = !open;
+  if (!open) return;
+  const collection = suggestedCollection();
+  $("#suggest-note").textContent = collection
+    ? `Что ещё может подойти в «${collection.name}»: выше — ближе по тегам. Выдели нужное и `
+      + "нажми «В коллекцию» (или отметь коллекцию в просмотре). Если пусто, в коллекции "
+      + "меньше двух картинок или у них мало общих тегов."
+    : "";
+}
+
+// Прочие фильтры сбрасываются: иначе они молча спрятали бы часть предложений.
+function openSuggestions(collection) {
+  const cleared = Object.fromEntries(FILTER_KEYS.map((key) => [key, ""]));
+  applyFilters({ ...cleared, suggest: collection.id });
+  $("#batch-collection").value = collection.id;
 }
 
 function renderCollections() {
@@ -784,6 +896,7 @@ function renderCollections() {
       className: String(c.id) === current ? "pick active" : "pick",
       onclick: () => applyFilters({ collection: String(c.id) === current ? "" : c.id }),
     }, `${c.name} (${c.count})`),
+    el("button", { title: "Что ещё может подойти", onclick: () => openSuggestions(c) }, "✦"),
     el("button", { title: "Переименовать", onclick: () => renameCollection(c) }, "✎"),
     el("button", { title: "Удалить коллекцию", onclick: () => deleteCollection(c) }, "×"))));
 }
@@ -805,7 +918,10 @@ async function deleteCollection(collection) {
   if (!confirm(`Удалить коллекцию «${collection.name}»? Картинки останутся.`)) return;
   await api(`/api/collections/${collection.id}`, { method: "DELETE" });
   await loadCollections();
-  if (state.params.get("collection") === String(collection.id)) applyFilters({ collection: "" });
+  const used = ["collection", "suggest"]
+    .filter((key) => state.params.get(key) === String(collection.id));
+  if (used.length) applyFilters(Object.fromEntries(used.map((key) => [key, ""])));
+  discover.loadSmart();
 }
 
 function renderUnlabeled() {
@@ -829,8 +945,8 @@ async function loadStats() {
   state.unlabeled = stats.unlabeled;
   renderUnlabeled();
   $("#stats").textContent = `Всего ${stats.images}, оценено сложностью ${stats.scored}. `
-    + `Избранных ${stats.favorite}, нарисовано ${stats.drawn}, скрыто ${stats.hidden}. `
-    + `Моих оценок ${stats.rated}.`;
+    + `Со звёздами ${stats.starred}, нарисовано ${stats.drawn}, скрыто ${stats.hidden}. `
+    + `Оценок сложности ${stats.rated}.`;
   return stats;
 }
 
@@ -893,6 +1009,7 @@ async function showAt(index) {
   if (token !== viewer.token || !item) return;
   viewer.card = null;
   resetZoom();
+  resetReference();
   showReference($("#viewer-image"), `/api/images/${item.id}/file`);
   $("#viewer-position").textContent = `${index + 1} / ${viewer.source.total}`;
   $("#panel").replaceChildren();
@@ -912,6 +1029,7 @@ function closeViewer() {
     loadStats();
     loadCollections();
     loadClouds();
+    discover.loadSmart();
   }
 }
 
@@ -958,6 +1076,19 @@ async function setFlags(changes) {
 
 const toggleFlag = (name) => viewer.card && setFlags({ [name]: !viewer.card.flags[name] });
 
+/** Повторное нажатие той же звезды снимает оценку. */
+async function setStars(stars) {
+  const card = viewer.card;
+  if (!card) return;
+  const next = card.flags.stars === stars ? 0 : stars;
+  await setFlags({ stars: next });
+  toast(next ? `Звёзды: ${next}` : "Оценка «нравится» снята");
+  if (viewer.card !== card) return;
+  // Объяснение «может понравиться» зависит от всех оценок.
+  card.taste = (await api(`/api/images/${card.id}`)).taste;
+  if (viewer.card === card) renderPanel();
+}
+
 async function putRating(id, value) {
   return api(`/api/images/${id}/rating`, { method: "PUT", body: { value } });
 }
@@ -985,9 +1116,12 @@ async function toggleCollection(collection, add) {
   replaceCard(await api(`/api/images/${id}`));
 }
 
-async function showSimilar() {
+const similarTitle = (item) => (item.shared
+  ? `Общее: ${item.shared.join(", ")}` : `отличие ${item.distance}`);
+
+async function showSimilar(kind) {
   const card = viewer.card;
-  const data = await api(`/api/images/${card.id}/similar`);
+  const data = await api(`/api/images/${card.id}/${kind}`);
   if (viewer.card !== card) return;
   if (!data.items.length) {
     toast("Похожих не нашлось");
@@ -1000,7 +1134,7 @@ async function showSimilar() {
     showAt(index);
   };
   $("#similar").replaceChildren(...items.map((item, index) => el("button", {
-    title: `отличие ${item.distance}`, onclick: () => open(index),
+    title: similarTitle(item), onclick: () => open(index),
   }, el("img", { src: item.thumb, alt: "" }))));
 }
 
@@ -1018,9 +1152,15 @@ function actionRow(card) {
   return [
     viewer.back ? el("div", { className: "row" },
       el("button", { onclick: backToList }, "← к выдаче")) : null,
+    el("div", { className: "row stars", title: "Shift+1…5; F — сразу 5 звёзд" },
+      "Нравится:",
+      ...[1, 2, 3, 4, 5].map((value) => el("button", {
+        className: card.flags.stars >= value ? "on" : "",
+        ariaLabel: `звёзд: ${value}`,
+        onclick: () => setStars(value),
+      }, card.flags.stars >= value ? "★" : "☆"))),
     el("div", { className: "row" },
-      flag("favorite", "★ Избранное (F)"), flag("drawn", "✓ Нарисовал (D)"),
-      flag("hidden", "Скрыть (H)")),
+      flag("drawn", "✓ Нарисовал (D)"), flag("hidden", "Скрыть (H)")),
     el("div", { className: "row" },
       "Сложность:",
       ...[1, 2, 3].map((value) => el("button", {
@@ -1030,7 +1170,8 @@ function actionRow(card) {
       el("button", {
         onclick: () => api(`/api/open/${card.id}`, { method: "POST" }),
       }, "Открыть в Проводнике"),
-      el("button", { onclick: showSimilar }, "Похожие")),
+      el("button", { onclick: () => showSimilar("similar-tags") }, "Похожие по тегам"),
+      el("button", { onclick: () => showSimilar("similar") }, "Похожие по виду")),
     el("div", { id: "similar", className: "similar" }),
     card.missing ? el("p", { className: "warning" }, "Файл не найден на диске: запусти scan.") : null,
   ];
@@ -1056,6 +1197,17 @@ function difficultySection(difficulty) {
     el("h3", {}, "Почему так (красное — сложнее, зелёное — проще)"),
     ...difficulty.reasons.map((r) => meter(r.text, Math.abs(r.effect) / strongest,
       r.effect > 0 ? "harder" : "easier")),
+  ];
+}
+
+function tasteSection(card) {
+  if (!card.taste.length) return [];
+  return [
+    el("h3", {}, "Почему может понравиться"),
+    el("ul", { className: "reasons" }, ...card.taste.map((reason) => el("li", {},
+      `${reason.display} — у ${reason.images} из ${reason.samples} любимых, в `
+      + `${reason.ratio < 10 ? reason.ratio.toFixed(1) : Math.round(reason.ratio)}× `
+      + "чаще обычного"))),
   ];
 }
 
@@ -1140,7 +1292,8 @@ function renderPanel() {
   const kept = similar && panel.dataset.id === String(card.id) ? [...similar.childNodes] : [];
   panel.dataset.id = card.id;
   panel.replaceChildren(...[
-    ...actionRow(card), ...difficultySection(card.difficulty), ...tagSections(card),
+    ...actionRow(card), ...tasteSection(card), ...difficultySection(card.difficulty),
+    ...tagSections(card),
     ...collectionSection(card), ...infoSection(card),
   ].filter(Boolean));
   $("#similar").replaceChildren(...kept);
@@ -1310,7 +1463,9 @@ function applyTheme(params) {
 function practiceParams() {
   const params = filterParams();
   // Неразмеченные в практику не попадают, даже когда открыта их категория.
-  for (const key of ["levels", "diff_min", "diff_max", "unlabeled"]) params.delete(key);
+  for (const key of ["levels", "diff_min", "diff_max", "unlabeled", "suggest"]) {
+    params.delete(key);
+  }
   if (practice.levels.length) params.set("levels", practice.levels.join(","));
   params.set("hide_drawn", "1");
   params.delete("show_hidden");
@@ -1355,6 +1510,7 @@ function showPractice() {
   const id = practice.ids[practice.position];
   $("#practice-empty").hidden = Boolean(id);
   $("#practice-image").hidden = !id;
+  resetReference();
   showReference($("#practice-image"), id ? `/api/images/${id}/file` : "");
   const found = practice.ids.length;
   const count = found < PRACTICE_LIMIT ? found : `${PRACTICE_LIMIT}+`;
@@ -1407,16 +1563,30 @@ async function practiceAction(action) {
 
 const currentMode = () => state.params.get("mode") || "gallery";
 
+/** Подсвечивает нынешнюю страницу; «Мне может понравиться» — часть галереи, но со своей кнопкой. */
+function syncNav() {
+  const mode = currentMode();
+  const recommend = mode === "gallery" && recommending();
+  $$("nav button[data-mode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode && !recommend);
+  });
+  $("#recommend").classList.toggle("active", recommend);
+}
+
 function setMode(mode) {
   const previous = currentMode();
   setParam("mode", mode === "gallery" ? "" : mode);
   writeUrl();
-  $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  syncNav();
+  $("#characters").hidden = mode !== "characters";
+  $("#taste").hidden = mode !== "taste";
   $("#calibrate").hidden = mode !== "calibrate";
   $("#practice").hidden = mode !== "practice";
   if (mode !== "practice") clearInterval(practice.timer);
   if (mode === "calibrate") openCalibration();
   if (mode === "practice") openPractice();
+  if (mode === "characters") discover.openCharacters();
+  if (mode === "taste") discover.openTaste();
   if (mode === "gallery" && previous !== "gallery") {
     reloadList({ keepScroll: true });
     loadStats();
@@ -1433,7 +1603,7 @@ const KEYS = {
     ArrowRight: () => showAt(viewer.index + 1),
     Digit1: () => rateCurrent(1), Digit2: () => rateCurrent(2), Digit3: () => rateCurrent(3),
     Numpad1: () => rateCurrent(1), Numpad2: () => rateCurrent(2), Numpad3: () => rateCurrent(3),
-    KeyF: () => toggleFlag("favorite"),
+    KeyF: () => setStars(5),
     KeyD: () => toggleFlag("drawn"),
     KeyH: () => toggleFlag("hidden"),
     ...REF_KEYS,
@@ -1454,11 +1624,17 @@ const KEYS = {
     ...REF_KEYS,
     Escape: () => setMode("gallery"),
   },
+  characters: { Escape: () => setMode("gallery") },
+  taste: { Escape: () => setMode("gallery") },
   gallery: { Escape: clearSelection },
 };
 
 function onKey(event) {
   if ($("#cloud-dialog").open) return; // в диалоге работают только его клавиши
+  if (starMenu && event.code === "Escape") {
+    closeStarMenu();
+    return;
+  }
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.code !== "ArrowRight"
       && event.code !== "ArrowLeft") return;
   if (isTyping(event.target)) {
@@ -1466,7 +1642,9 @@ function onKey(event) {
     return;
   }
   const scope = !$("#viewer").hidden ? "viewer" : currentMode();
-  const handler = KEYS[scope]?.[event.code];
+  // Shift+1…5 в просмотре — звёзды; без Shift цифры остаются оценкой сложности.
+  const star = scope === "viewer" && event.shiftKey && /^Digit([1-5])$/.exec(event.code);
+  const handler = star ? () => setStars(Number(star[1])) : KEYS[scope]?.[event.code];
   if (!handler) return;
   event.preventDefault();
   handler();
@@ -1515,8 +1693,8 @@ async function pollUpdate() {
   update.running = false;
   if (data.state === "error") toast(`Обновление: ${data.error}`, true);
   else toast(updateSummary(data));
-  await Promise.all(
-    [reloadList({ keepScroll: true }), loadCollections(), loadClouds(), loadStats()]);
+  await Promise.all([reloadList({ keepScroll: true }), loadCollections(), loadClouds(),
+    loadStats(), discover.loadSmart()]);
 }
 
 async function startUpdate() {
@@ -1537,8 +1715,21 @@ async function startUpdate() {
 
 // ---------- запуск ----------
 
+const discover = createDiscover({
+  $, el, api, toast, state, filterKeys: FILTER_KEYS, applyFilters, setMode,
+});
+
 function bindHeader() {
-  $$("nav button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  $$("nav button[data-mode]").forEach((b) => b.addEventListener("click", () => {
+    const leaving = b.dataset.mode === "gallery" && recommending();
+    setMode(b.dataset.mode);
+    // «Галерея» из режима «может понравиться» — обычная галерея: режим и его «без оценки» снимаются.
+    if (leaving) applyFilters({ recommend: "", stars: "", sort: "", order: "", seed: "" });
+  }));
+  // Оверлеи начинаются под шапкой: её высота зависит от ширины окна.
+  new ResizeObserver(([entry]) => document.documentElement.style.setProperty(
+    "--header-h", `${Math.ceil(entry.target.getBoundingClientRect().height)}px`,
+  )).observe($("header"));
   $("#tile-size").value = state.tile;
   $("#tile-size").addEventListener("input", (event) => {
     const scroller = $("#scroller");
@@ -1551,8 +1742,7 @@ function bindHeader() {
   });
   $("#sort").addEventListener("change", (event) => {
     const sort = event.target.value;
-    // Для дат и размера сначала новые и большие, для остального — по возрастанию.
-    const order = ["mtime", "added", "size"].includes(sort) ? "desc" : "asc";
+    const order = DESC_SORTS.includes(sort) ? "desc" : "asc";
     applyFilters({ sort, order, seed: sort === "random" ? newSeed() : "" });
   });
   $("#order").addEventListener("click",
@@ -1576,6 +1766,8 @@ function bindFilters() {
   $$("[data-filter]").forEach((box) => box.addEventListener("change",
     () => applyFilters({ [box.dataset.filter]: box.checked })));
   $("#kind").addEventListener("change", (event) => applyFilters({ kind: event.target.value }));
+  $("#stars").addEventListener("change", (event) => applyFilters({ stars: event.target.value }));
+  $("#suggest-close").addEventListener("click", () => applyFilters({ suggest: "" }));
   $("#unlabeled").addEventListener("click", toggleUnlabeled);
   $("#reset").addEventListener("click",
     () => applyFilters(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""]))));
@@ -1597,12 +1789,21 @@ function bindGrid() {
     requestAnimationFrame(() => { scheduled = false; render(); });
   });
   new ResizeObserver(() => { layout(); render(); }).observe(scroller);
-  scroller.addEventListener("mousedown", startBand);
+  scroller.addEventListener("mousedown", (event) => {
+    if (!event.target.closest(".tile-ui")) startBand(event);
+  });
   $("#grid").addEventListener("click", (event) => {
     const tile = event.target.closest(".tile");
-    if (tile && !suppressClick) clickTile(event, tile);
+    if (tile && !event.target.closest(".tile-ui") && !suppressClick) clickTile(event, tile);
   });
+  // Меню звёзд закрывается кликом в любом другом месте, прокруткой и Esc.
+  document.addEventListener("click", (event) => {
+    if (starMenu && !event.target.closest(".star-menu, .stars-btn")) closeStarMenu();
+  });
+  scroller.addEventListener("scroll", closeStarMenu);
   $$("[data-batch]").forEach((b) => b.addEventListener("click", () => runBatch(b)));
+  $("#batch-stars").addEventListener("change",
+    (event) => event.target.value !== "" && runBatch(event.target, "stars"));
   attachSuggestions($("#batch-tag"), { onPick: (name) => { $("#batch-tag").value = name; } });
 }
 
@@ -1647,10 +1848,12 @@ async function start() {
   bindOverlays();
   bindClouds();
   bindReference();
+  discover.bind();
   syncControls();
   $("#update").addEventListener("click", startUpdate);
   pollUpdate();
-  await Promise.all([reloadList(), loadCollections(), loadClouds(), loadStats()]);
+  await Promise.all(
+    [reloadList(), loadCollections(), loadClouds(), loadStats(), discover.loadSmart()]);
   if (currentMode() !== "gallery") setMode(currentMode());
 }
 
